@@ -12,6 +12,8 @@ from server.ax25 import AX25Frame, AX25Address
 
 logger = logging.getLogger("propview.digipeater")
 
+MAX_DIGIPEATERS = 8  # AX.25 limit on repeater addresses in a frame
+
 
 class DedupeCache:
     """LRU cache for duplicate packet detection."""
@@ -70,6 +72,11 @@ class Digipeater:
         """
         if not self.config.digipeater.enabled:
             return None
+
+        # Settings are applied live; do not retain startup identity or aliases.
+        self.my_call = self.config.station.full_callsign
+        self.aliases = {alias.strip().upper() for alias in self.config.digipeater.aliases}
+        self.dedupe.max_age = self.config.digipeater.dedupe_interval
 
         # Don't digipeat our own packets
         if frame.from_call.upper() == self.my_call.upper():
@@ -154,6 +161,9 @@ class Digipeater:
 
         # Add remaining path elements
         new_digis.extend(frame.digipeaters[idx + 1 :])
+        if len(new_digis) > MAX_DIGIPEATERS:
+            logger.debug(f"Declining {call}: path would exceed {MAX_DIGIPEATERS} digipeaters")
+            return None
 
         new_frame.digipeaters = new_digis
 

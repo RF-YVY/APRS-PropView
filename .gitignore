@@ -33,3 +33,25 @@ env/
 Thumbs.db
 .vscode/
 .idea/
+
+# SQLite WAL state and local config backup
+*.db-wal
+*.db-shm
+config.toml.bak
+
+# Local operator password verifier (never include in releases or settings exports)
+operator-auth.json
+operator-auth.json.*
+
+operator-desktop.json
+release-state.json
+operator-update-session.json
+
+# Native development build products
+native/bin/
+modem-development.json
+
+/node_modules/
+
+# Local audit working papers and tool reports
+/.local-security-audit/

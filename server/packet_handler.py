@@ -15,6 +15,7 @@ from server.aprs_parser import (
 )
 from server.digipeater import Digipeater
 from server.igate import IGate
+from server.heard_me import HeardMe
 from server.station_tracker import StationTracker
 from server.websocket_manager import WebSocketManager
 
@@ -38,8 +39,10 @@ class PacketHandler:
         ws_manager: WebSocketManager,
     ):
         self.config = config
+        self.heard_me = HeardMe(config)
         self.tracker = tracker
-        self.digipeater = digipeater
+        # Keep the service available when settings enable it after startup.
+        self.digipeater = digipeater if digipeater is not None else Digipeater(config)
         self.igate = igate
         self.ws = ws_manager
         self.aprs_is = None
@@ -246,6 +249,8 @@ class PacketHandler:
 
         # Parse APRS content
         packet = parse_packet(raw_str, source="rf")
+        if not packet.valid:
+            return
         packet.port_name = getattr(interface, "name", "") if interface else ""
 
         if self.tracker.is_blocked_callsign(packet.from_call):
@@ -253,6 +258,8 @@ class PacketHandler:
             await self._broadcast_stats()
             return
 
+        # Record RF-return evidence before own packets are omitted from station lists.
+        await self._observe_heard_me(raw_str, packet.source, packet)
         # Track the station
         await self.tracker.track_packet(packet)
 
@@ -264,7 +271,11 @@ class PacketHandler:
         await self._check_incoming_message(packet, source="rf")
 
         # Digipeater processing
-        if self.digipeater:
+        if (
+            self.digipeater
+            and frame.control == AX25_UI_CONTROL
+            and frame.pid == AX25_PID_NO_LAYER3
+        ):
             new_frame = self.digipeater.should_digipeat(frame)
             if new_frame:
                 sent = await self._transmit_rf(new_frame)
@@ -305,11 +316,14 @@ class PacketHandler:
 
         logger.debug(f"RF RX text: {raw_str}")
         packet = parse_packet(raw_str, source="rf")
+        if not packet.valid:
+            return
         packet.port_name = getattr(interface, "name", "") if interface else ""
         if self.tracker.is_blocked_callsign(packet.from_call):
             logger.info("RF text RX ignored by station blocklist: %s", packet.from_call)
             await self._broadcast_stats()
             return
+        await self._observe_heard_me(raw_str, "rf", packet)
         await self.tracker.track_packet(packet)
 
         if self.igate and not self.tracker._has_internet_path(packet.path):
@@ -357,12 +371,16 @@ class PacketHandler:
 
         # Parse APRS content
         packet = parse_packet(raw_str, source="aprs_is")
+        if not packet.valid:
+            return
 
         if self.tracker.is_blocked_callsign(packet.from_call):
             logger.info("APRS-IS RX ignored by station blocklist: %s", packet.from_call)
             await self._broadcast_stats()
             return
 
+        # Record RF-return evidence before own packets are omitted from station lists.
+        await self._observe_heard_me(raw_str, packet.source, packet)
         # Track the station
         await self.tracker.track_packet(packet)
         if self.igate:
@@ -403,6 +421,15 @@ class PacketHandler:
         from_call = packet.from_call.upper()
         is_local_addressee = self._is_local_message_addressee(addressee)
         is_exact_addressee = addressee == my_call
+        spot_reply = from_call == 'APSPOT' and any(
+            msg.get('direction') == 'tx' and msg.get('to', '').upper() == 'APSPOT'
+            and msg.get('from', '').upper() == addressee
+            and msg.get('timestamp', 0) > time.time() - 86400
+            for msg in self._messages
+        )
+        is_local_addressee = is_local_addressee or spot_reply
+        is_exact_addressee = is_exact_addressee or spot_reply
+        ack_kwargs = {'sender_call': addressee} if spot_reply and addressee != my_call else {}
 
         # Handle ACK/REJ for messages we sent
         if packet.message_text and packet.message_text.startswith("ack"):
@@ -439,7 +466,7 @@ class PacketHandler:
         self._prune_recent_message_keys()
         if dedupe_key in self._recent_message_keys:
             if is_exact_addressee and packet.message_id:
-                await self._send_ack(packet.from_call, packet.message_id, source)
+                await self._send_ack(packet.from_call, packet.message_id, source, **ack_kwargs)
             return
 
         # Exact station messages can be ACKed. Sibling SSID messages are stored
@@ -448,7 +475,7 @@ class PacketHandler:
         if is_exact_addressee:
             # Send ACK if message has an ID
             if packet.message_id:
-                await self._send_ack(packet.from_call, packet.message_id, source)
+                await self._send_ack(packet.from_call, packet.message_id, source, **ack_kwargs)
                 msg_record["acked"] = True
 
             logger.info(
@@ -532,18 +559,29 @@ class PacketHandler:
             "data": {"from": from_call, "message_id": rej_id},
         }))
 
-    async def _send_ack(self, to_call: str, message_id: str, source: str):
+    async def _send_ack(self, to_call: str, message_id: str, source: str, sender_call: Optional[str] = None):
         """Send an ACK for a received message."""
         ack_info = make_ack_packet(to_call, message_id)
-        await self._send_aprs_message_raw(to_call, ack_info, source=source)
+        kwargs = {'source': source}
+        if sender_call:
+            kwargs['sender_call'] = sender_call
+        await self._send_aprs_message_raw(to_call, ack_info, **kwargs)
 
     async def send_message(
         self,
         to_call: str,
         text: str,
         preferred_source: Optional[str] = None,
+        require_delivery: bool = False,
+        sender_call: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Send an APRS message to another station. Returns the message record."""
+        if sender_call is not None:
+            from server.aprs_spot import operator_callsign
+            if to_call.upper() != 'APSPOT' or not require_delivery:
+                raise ValueError('Operator callsign override is available for APSPOT requests only.')
+            sender_call = operator_callsign(sender_call)
+        sender = sender_call or self.config.station.full_callsign
         msg_id = str(self._msg_id_counter)
         self._msg_id_counter += 1
 
@@ -552,7 +590,7 @@ class PacketHandler:
 
         msg_record = {
             "timestamp": time.time(),
-            "from": self.config.station.full_callsign,
+            "from": sender,
             "to": to_call.strip(),
             "text": text,
             "message_id": msg_id,
@@ -560,6 +598,16 @@ class PacketHandler:
             "direction": "tx",
             "acked": False,
         }
+
+        if require_delivery:
+            if resolved_source == 'aprs_is' and sender_call:
+                if not await self.aprs_is.register_message_recipient(sender):
+                    raise ValueError('Could not prepare the APRS-IS reply path. Check the connection before retrying.')
+            kwargs = {'source': resolved_source}
+            if sender_call:
+                kwargs['sender_call'] = sender_call
+            if not await self._send_aprs_message_raw(to_call, info, **kwargs):
+                raise ValueError("The selected transport did not accept the message. Check its connection and transmit settings.")
 
         persisted = await self.tracker.db.add_message(
             direction="tx",
@@ -576,11 +624,12 @@ class PacketHandler:
         self._messages.appendleft(msg_record)
         self.stats["messages_tx"] += 1
 
-        await self._send_aprs_message_raw(to_call, info, source=resolved_source)
+        if not require_delivery:
+            await self._send_aprs_message_raw(to_call, info, source=resolved_source)
 
         logger.info(
             f"Message TX ({resolved_source}): "
-            f"{self.config.station.full_callsign} → {to_call}: {text}"
+            f"{sender} → {to_call}: {text}"
         )
 
         # Broadcast to web clients
@@ -596,9 +645,11 @@ class PacketHandler:
         to_call: str,
         info: str,
         source: str = "both",
+        sender_call: Optional[str] = None,
     ):
-        """Send an APRS info field on the requested transport."""
-        my_call = self.config.station.full_callsign
+        """Send an APRS info field; return whether a transport accepted it."""
+        delivered = False
+        my_call = sender_call or self.config.station.full_callsign
         send_rf = source in {"rf", "both"}
         send_is = source in {"aprs_is", "both"}
 
@@ -612,14 +663,18 @@ class PacketHandler:
             frame.digipeaters = [AX25Address.from_string("WIDE1-1")]
             frame.info = info.encode("latin-1")
             if await self._transmit_rf(frame):
+                delivered = True
                 await self._record_tx_packet(frame.to_aprs_string(), "RF TX")
 
         # Send on APRS-IS
         if send_is and self.aprs_is and self.aprs_is.connected:
             is_packet = f"{my_call}>APPRPV,TCPIP*:{info}"
             if await self.aprs_is.send(is_packet):
+                delivered = True
                 self.stats["is_tx"] += 1
                 await self._record_tx_packet(is_packet, "APRS-IS TX")
+
+        return delivered
 
     def get_messages(self, limit: int = 100) -> List[Dict[str, Any]]:
         """Return recent messages (newest first)."""
@@ -661,13 +716,22 @@ class PacketHandler:
                 logger.debug(f"Skipping RF TX on receive-only interface {iface.name}")
                 continue
             try:
-                await iface.send(encoded)
+                result = await iface.send(encoded)
+                if result is False:
+                    continue
                 self.stats["rf_tx"] += 1
                 sent += 1
+                if sent == 1:
+                    self.heard_me.transmitted(frame.to_aprs_string(), getattr(self.tracker, 'my_lat', self.config.station.latitude), getattr(self.tracker, 'my_lon', self.config.station.longitude))
                 logger.debug(f"RF TX via {iface.name}: {frame.to_aprs_string()}")
             except Exception as e:
                 logger.error(f"RF TX error on {iface.name}: {e}")
         return sent
+
+    async def _observe_heard_me(self, raw, transport, packet):
+        observation = self.heard_me.observe(raw, transport, packet)
+        if observation and self.aprs_is:
+            await self.aprs_is.register_heard_me_stations(observation['route_calls'])
 
     async def _record_tx_packet(self, raw: str, transport: str, digipeated_by_me: bool = False):
         packet = parse_packet(raw, source="tx")
@@ -945,7 +1009,8 @@ class PacketHandler:
 
         # Beacon on RF
         transmitted = False
-        if mode in {"rf", "both"} and self.rf_interfaces:
+        rf_tx_capable = self._can_send_via("rf")
+        if mode in {"rf", "both"} and rf_tx_capable:
             from server.ax25 import AX25Address
 
             frame = AX25Frame()
@@ -967,7 +1032,11 @@ class PacketHandler:
             if await self._transmit_rf(frame):
                 transmitted = True
                 await self._record_tx_packet(frame.to_aprs_string(), "RF TX")
-            logger.info(f"Beacon RF TX: {cfg.full_callsign}>APPRPV via {path_str or 'DIRECT'}")
+                logger.info(f"Beacon RF TX: {cfg.full_callsign}>APPRPV via {path_str or 'DIRECT'}")
+            else:
+                logger.warning("Beacon RF TX failed: no RF interface accepted the frame")
+        elif mode in {"rf", "both"} and self.rf_interfaces:
+            logger.info("Beacon RF skipped: no transmit-capable RF port (all connected ports are RX-only or offline)")
 
         # Beacon on APRS-IS
         if mode in {"aprs_is", "both"} and self.aprs_is and self.aprs_is.connected:
@@ -975,7 +1044,9 @@ class PacketHandler:
             if await self.aprs_is.send(packet):
                 transmitted = True
                 await self._record_tx_packet(packet, "APRS-IS TX")
-            logger.info("Beacon APRS-IS TX")
+                logger.info("Beacon APRS-IS TX")
+            else:
+                logger.warning("Beacon APRS-IS TX failed")
 
         if mode == "rf" and not self.rf_interfaces:
             logger.warning("Beacon: no RF interfaces available")
@@ -1094,6 +1165,7 @@ class PacketHandler:
                     "rx_only_is": bool(getattr(iface, "rx_only_is", False)),
                 }
                 for iface in self.rf_interfaces
+                if getattr(iface, "status_enabled", True)
             ],
             "aprs_is_connected": is_connected,
             "aprs_is_verified": bool(self.aprs_is and getattr(self.aprs_is, "verified", False)),

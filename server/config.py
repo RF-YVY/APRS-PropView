@@ -1,9 +1,24 @@
 """Configuration management using TOML format."""
 
+import logging
 import sys
+from server.config_io import atomic_write
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import List
+
+logger = logging.getLogger("propview.config")
+
+# Seconds. A zero interval spins the cleanup loop; a tiny age empties the
+# stations table on every pass.
+TRACKING_CLEANUP_INTERVAL_RANGE = (60, 86400)
+TRACKING_MAX_STATION_AGE_RANGE = (600, 365 * 86400)
+
+CLUB_DISPLAY_SCENES = frozenset({
+    "map", "propagation", "weather", "activity", "aprs-is", "packets",
+    "longest-paths", "heatmap", "reliability", "best-times", "alerts",
+    "anomaly", "bearing", "history", "sporadic-e", "first-heard",
+})
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -62,7 +77,7 @@ host = "127.0.0.1"
 port = 8001
 
 [web]
-host = "127.0.0.1"
+host = "0.0.0.0"
 port = 14501
 launch_browser = ""
 font_family = ""
@@ -83,9 +98,14 @@ visual_condition_backdrop = true
 visual_home_marker = true
 visual_watched_path_flow = true
 visual_activity_moments = true
+visual_packet_animation = "basic"
+club_display_rotation_seconds = 20
+club_display_scenes = ["map", "propagation", "weather", "activity"]
 
 [database]
 path = "propview.db"
+packet_retention_days = 7
+history_retention_days = 30
 
 [tracking]
 max_station_age = 86400
@@ -114,6 +134,13 @@ qrz_password = ""
 # target_area_radius_km = 100.0
 # max_age_minutes = 60
 # alert_cooldown_minutes = 30
+# watch_weather_enabled = false
+# watch_lightning_enabled = false
+# watch_alert_radius_miles = 25.0
+# watch_alert_cooldown_minutes = 30
+# watch_discord_enabled = false
+# watch_email_enabled = false
+# watch_sms_enabled = false
 
 [messaging]
 message_retention_days = 30
@@ -158,6 +185,8 @@ my_station_full_count = 10
 my_station_full_dist_km = 200.0
 regional_full_count = 10
 regional_full_dist_km = 200.0
+psk_reporter_enabled = false
+psk_reporter_window_minutes = 30
 
 [status]
 enabled = false
@@ -210,6 +239,24 @@ radar_custom_attribution = ""
 radar_custom_api_key = ""
 radar_opacity = 0.55
 radar_animate = true
+satellite_imagery_enabled = false
+satellite_imagery_opacity = 0.35
+weather_info_banner_enabled = true
+weather_alert_discord_enabled = false
+weather_alert_email_enabled = false
+weather_alert_sms_enabled = false
+lightning_enabled = false
+lightning_satellite = "auto"
+lightning_history_minutes = 10
+lightning_opacity = 0.8
+lightning_stale_seconds = 120
+lightning_alert_enabled = false
+lightning_alert_radius_miles = 25.0
+lightning_alert_cooldown_minutes = 30
+lightning_info_card_enabled = true
+lightning_alert_discord_enabled = false
+lightning_alert_email_enabled = false
+lightning_alert_sms_enabled = false
 alert_overlay_enabled = false
 alert_overlay_range_miles = 80
 alert_overlay_groups = ["warnings", "watches", "flood", "winter", "marine", "fire_heat", "other"]
@@ -220,6 +267,13 @@ elevated_alert_polling_seconds = 60
 elevated_alert_cooldown_minutes = 15
 elevated_trigger_events = ["Tornado Watch", "Severe Thunderstorm Watch"]
 weather_alert_symbol_enabled = false
+space_weather_enabled = true
+space_weather_alert_enabled = false
+space_weather_alert_min_kp = 5.0
+space_weather_alert_cooldown_minutes = 60
+space_weather_alert_discord_enabled = false
+space_weather_alert_email_enabled = false
+space_weather_alert_sms_enabled = false
 
 [wxnow]
 enabled = false
@@ -345,7 +399,7 @@ class RFPortConfig:
 
 @dataclass
 class WebConfig:
-    host: str = "127.0.0.1"
+    host: str = "0.0.0.0"
     port: int = 14501
     launch_browser: str = ""
     font_family: str = ""
@@ -366,11 +420,16 @@ class WebConfig:
     visual_home_marker: bool = True
     visual_watched_path_flow: bool = True
     visual_activity_moments: bool = True
+    visual_packet_animation: str = "basic"
+    club_display_rotation_seconds: int = 20
+    club_display_scenes: List[str] = field(default_factory=lambda: ["map", "propagation", "weather", "activity"])
 
 
 @dataclass
 class DatabaseConfig:
     path: str = "propview.db"
+    packet_retention_days: int = 7
+    history_retention_days: int = 30
 
 
 @dataclass
@@ -400,6 +459,13 @@ class WatchedPathConfig:
     target_antenna_height_m: float = 10.0
     my_tx_power_w: float = 50.0
     my_antenna_gain_dbi: float = 0.0
+    watch_weather_enabled: bool = False
+    watch_lightning_enabled: bool = False
+    watch_alert_radius_miles: float = 25.0
+    watch_alert_cooldown_minutes: int = 30
+    watch_discord_enabled: bool = False
+    watch_email_enabled: bool = False
+    watch_sms_enabled: bool = False
 
 
 @dataclass
@@ -460,6 +526,8 @@ class PropagationConfig:
     my_station_full_dist_km: float = 200.0  # Max direct distance for 100% dist score
     regional_full_count: int = 10           # All RF stations for 100% count score
     regional_full_dist_km: float = 200.0    # Max RF distance for 100% dist score
+    psk_reporter_enabled: bool = False       # Optional 50 MHz+ digital-mode corroboration
+    psk_reporter_window_minutes: int = 30
 
 
 @dataclass
@@ -522,6 +590,24 @@ class WeatherConfig:
     radar_custom_api_key: str = ""
     radar_opacity: float = 0.55
     radar_animate: bool = True
+    satellite_imagery_enabled: bool = False
+    satellite_imagery_opacity: float = 0.35
+    weather_info_banner_enabled: bool = True
+    weather_alert_discord_enabled: bool = False
+    weather_alert_email_enabled: bool = False
+    weather_alert_sms_enabled: bool = False
+    lightning_enabled: bool = False
+    lightning_satellite: str = "auto"
+    lightning_history_minutes: int = 10
+    lightning_opacity: float = 0.8
+    lightning_stale_seconds: int = 120
+    lightning_alert_enabled: bool = False
+    lightning_alert_radius_miles: float = 25.0
+    lightning_alert_cooldown_minutes: int = 30
+    lightning_info_card_enabled: bool = True
+    lightning_alert_discord_enabled: bool = False
+    lightning_alert_email_enabled: bool = False
+    lightning_alert_sms_enabled: bool = False
     alert_overlay_enabled: bool = False
     alert_overlay_range_miles: int = 80
     alert_overlay_groups: List[str] = field(default_factory=lambda: [
@@ -536,6 +622,13 @@ class WeatherConfig:
         "Tornado Watch", "Severe Thunderstorm Watch",
     ])
     weather_alert_symbol_enabled: bool = False
+    space_weather_enabled: bool = True
+    space_weather_alert_enabled: bool = False
+    space_weather_alert_min_kp: float = 5.0
+    space_weather_alert_cooldown_minutes: int = 60
+    space_weather_alert_discord_enabled: bool = False
+    space_weather_alert_email_enabled: bool = False
+    space_weather_alert_sms_enabled: bool = False
 
 
 @dataclass
@@ -612,7 +705,7 @@ class Config:
 
     @staticmethod
     def create_default(path: Path):
-        path.write_text(DEFAULT_CONFIG)
+        path.write_text(DEFAULT_CONFIG, encoding="utf-8")
 
     @staticmethod
     def load(path: Path) -> "Config":
@@ -646,8 +739,16 @@ class Config:
         }
 
         for key, (cls, attr) in section_map.items():
-            if key in data:
-                setattr(config, attr, cls(**data[key]))
+            if key not in data:
+                continue
+            section = data[key]
+            if not isinstance(section, dict):
+                logger.warning(f"Ignoring [{key}] in {path.name}: expected a table, using defaults")
+                continue
+            allowed = cls.__dataclass_fields__.keys()
+            for unknown in sorted(set(section) - set(allowed)):
+                logger.warning(f"Ignoring unknown setting {key}.{unknown} in {path.name}")
+            setattr(config, attr, cls(**{k: v for k, v in section.items() if k in allowed}))
 
         if "rf_ports" in data and isinstance(data["rf_ports"], list):
             ports = []
@@ -664,6 +765,27 @@ class Config:
                 if isinstance(item, dict):
                     paths.append(WatchedPathConfig(**{k: v for k, v in item.items() if k in allowed}))
             config.watched_paths = paths
+
+        for key, (low, high) in (
+            ("cleanup_interval", TRACKING_CLEANUP_INTERVAL_RANGE),
+            ("max_station_age", TRACKING_MAX_STATION_AGE_RANGE),
+        ):
+            try:
+                value = int(getattr(config.tracking, key))
+            except (TypeError, ValueError):
+                value = getattr(TrackingConfig, key)
+            bounded = max(low, min(high, value))
+            if bounded != getattr(config.tracking, key):
+                logger.warning(f"tracking.{key} = {getattr(config.tracking, key)!r} is out of range, using {bounded}")
+            setattr(config.tracking, key, bounded)
+
+        packet_animation = str(config.web.visual_packet_animation or "basic").strip().lower()
+        config.web.visual_packet_animation = packet_animation if packet_animation in {"off", "basic", "enhanced"} else "basic"
+        config.web.club_display_rotation_seconds = max(10, min(300, int(config.web.club_display_rotation_seconds or 20)))
+        configured_scenes = config.web.club_display_scenes if isinstance(config.web.club_display_scenes, list) else []
+        config.web.club_display_scenes = [
+            scene for scene in configured_scenes if scene in CLUB_DISPLAY_SCENES
+        ] or ["map", "propagation", "weather", "activity"]
 
         return config
 
@@ -784,6 +906,13 @@ class Config:
                 f"target_antenna_height_m = {float(item.target_antenna_height_m)}",
                 f"my_tx_power_w = {float(item.my_tx_power_w)}",
                 f"my_antenna_gain_dbi = {float(item.my_antenna_gain_dbi)}",
+                f"watch_weather_enabled = {'true' if item.watch_weather_enabled else 'false'}",
+                f"watch_lightning_enabled = {'true' if item.watch_lightning_enabled else 'false'}",
+                f"watch_alert_radius_miles = {float(item.watch_alert_radius_miles)}",
+                f"watch_alert_cooldown_minutes = {int(item.watch_alert_cooldown_minutes)}",
+                f"watch_discord_enabled = {'true' if item.watch_discord_enabled else 'false'}",
+                f"watch_email_enabled = {'true' if item.watch_email_enabled else 'false'}",
+                f"watch_sms_enabled = {'true' if item.watch_sms_enabled else 'false'}",
                 "",
             ])
         lines.extend([
@@ -809,9 +938,14 @@ class Config:
             f"visual_home_marker = {'true' if self.web.visual_home_marker else 'false'}",
             f"visual_watched_path_flow = {'true' if self.web.visual_watched_path_flow else 'false'}",
             f"visual_activity_moments = {'true' if self.web.visual_activity_moments else 'false'}",
+            f'visual_packet_animation = "{esc(self.web.visual_packet_animation)}"',
+            f"club_display_rotation_seconds = {int(self.web.club_display_rotation_seconds)}",
+            'club_display_scenes = [' + ', '.join('"' + esc(scene) + '"' for scene in self.web.club_display_scenes) + ']',
             "",
             "[database]",
             f'path = "{esc(self.database.path)}"',
+            f"packet_retention_days = {self.database.packet_retention_days}",
+            f"history_retention_days = {self.database.history_retention_days}",
             "",
             "[tracking]",
             f"max_station_age = {int(self.tracking.max_station_age)}",
@@ -869,6 +1003,8 @@ class Config:
             f"my_station_full_dist_km = {float(self.propagation.my_station_full_dist_km)}",
             f"regional_full_count = {int(self.propagation.regional_full_count)}",
             f"regional_full_dist_km = {float(self.propagation.regional_full_dist_km)}",
+            f"psk_reporter_enabled = {'true' if self.propagation.psk_reporter_enabled else 'false'}",
+            f"psk_reporter_window_minutes = {int(self.propagation.psk_reporter_window_minutes)}",
             "",
             "[status]",
             f"enabled = {'true' if self.status.enabled else 'false'}",
@@ -952,6 +1088,24 @@ class Config:
             f'radar_custom_api_key = "{esc(self.weather.radar_custom_api_key)}"',
             f"radar_opacity = {float(self.weather.radar_opacity)}",
             f"radar_animate = {'true' if self.weather.radar_animate else 'false'}",
+            f"satellite_imagery_enabled = {'true' if self.weather.satellite_imagery_enabled else 'false'}",
+            f"satellite_imagery_opacity = {float(self.weather.satellite_imagery_opacity)}",
+            f"weather_info_banner_enabled = {'true' if self.weather.weather_info_banner_enabled else 'false'}",
+            f"weather_alert_discord_enabled = {'true' if self.weather.weather_alert_discord_enabled else 'false'}",
+            f"weather_alert_email_enabled = {'true' if self.weather.weather_alert_email_enabled else 'false'}",
+            f"weather_alert_sms_enabled = {'true' if self.weather.weather_alert_sms_enabled else 'false'}",
+            f"lightning_enabled = {'true' if self.weather.lightning_enabled else 'false'}",
+            f'lightning_satellite = "{esc(self.weather.lightning_satellite)}"',
+            f"lightning_history_minutes = {int(self.weather.lightning_history_minutes)}",
+            f"lightning_opacity = {float(self.weather.lightning_opacity)}",
+            f"lightning_stale_seconds = {int(self.weather.lightning_stale_seconds)}",
+            f"lightning_alert_enabled = {'true' if self.weather.lightning_alert_enabled else 'false'}",
+            f"lightning_alert_radius_miles = {float(self.weather.lightning_alert_radius_miles)}",
+            f"lightning_alert_cooldown_minutes = {int(self.weather.lightning_alert_cooldown_minutes)}",
+            f"lightning_info_card_enabled = {'true' if self.weather.lightning_info_card_enabled else 'false'}",
+            f"lightning_alert_discord_enabled = {'true' if self.weather.lightning_alert_discord_enabled else 'false'}",
+            f"lightning_alert_email_enabled = {'true' if self.weather.lightning_alert_email_enabled else 'false'}",
+            f"lightning_alert_sms_enabled = {'true' if self.weather.lightning_alert_sms_enabled else 'false'}",
             f"alert_overlay_enabled = {'true' if self.weather.alert_overlay_enabled else 'false'}",
             f"alert_overlay_range_miles = {int(self.weather.alert_overlay_range_miles)}",
             'alert_overlay_groups = [' + ', '.join('"' + self._toml_escape(v) + '"' for v in self.weather.alert_overlay_groups) + ']',
@@ -962,6 +1116,13 @@ class Config:
             f"elevated_alert_cooldown_minutes = {int(self.weather.elevated_alert_cooldown_minutes)}",
             'elevated_trigger_events = [' + ', '.join('"' + self._toml_escape(v) + '"' for v in self.weather.elevated_trigger_events) + ']',
             f"weather_alert_symbol_enabled = {'true' if self.weather.weather_alert_symbol_enabled else 'false'}",
+            f"space_weather_enabled = {'true' if self.weather.space_weather_enabled else 'false'}",
+            f"space_weather_alert_enabled = {'true' if self.weather.space_weather_alert_enabled else 'false'}",
+            f"space_weather_alert_min_kp = {float(self.weather.space_weather_alert_min_kp)}",
+            f"space_weather_alert_cooldown_minutes = {int(self.weather.space_weather_alert_cooldown_minutes)}",
+            f"space_weather_alert_discord_enabled = {'true' if self.weather.space_weather_alert_discord_enabled else 'false'}",
+            f"space_weather_alert_email_enabled = {'true' if self.weather.space_weather_alert_email_enabled else 'false'}",
+            f"space_weather_alert_sms_enabled = {'true' if self.weather.space_weather_alert_sms_enabled else 'false'}",
             "",
             "[wxnow]",
             f"enabled = {'true' if self.wxnow.enabled else 'false'}",
@@ -1003,4 +1164,15 @@ class Config:
             f'device_id = "{esc(self.mqtt.device_id)}"',
             'watched_callsigns = [' + ', '.join('"' + esc(str(call).strip().upper()) + '"' for call in self.mqtt.watched_callsigns if str(call).strip()) + ']',
         ])
-        path.write_text("\n".join(lines) + "\n")
+        content = "\n".join(lines) + "\n"
+        tomllib.loads(content)  # Refuse to replace a working file with invalid TOML.
+        path = Path(path)
+        if path.exists():
+            previous = path.read_text(encoding="utf-8")
+            try:
+                tomllib.loads(previous)
+            except Exception:
+                pass  # Keep the existing last-known-good backup.
+            else:
+                atomic_write(path.with_suffix(path.suffix + ".bak"), previous)
+        atomic_write(path, content)

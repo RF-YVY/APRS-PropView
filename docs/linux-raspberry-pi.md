@@ -20,6 +20,11 @@ sudo apt update
 sudo apt install -y git python3 python3-venv python3-pip rsync
 ```
 
+APRS PropView requires Python 3.11 or newer. Raspberry Pi OS / Debian 11
+(bullseye) commonly installs Python 3.9 as `python3`; use a newer Python by
+setting `PYTHON_BIN` when running the installer, or upgrade to an OS release
+that provides Python 3.11+.
+
 ## Get The Source
 
 ```bash
@@ -30,7 +35,7 @@ cd APRS-PropView
 If you already have the source on the Pi, run the installer from the repository
 root.
 
-## Update To v1.8.0
+## Update To v1.9.0
 
 For an existing Linux or Raspberry Pi service install, update the repository,
 rerun the installer so `/opt/aprs-propview` receives the new application files,
@@ -42,15 +47,28 @@ sudo bash ./scripts/install_linux.sh
 sudo systemctl restart aprs-propview
 ```
 
-Version 1.8.0 adds Docker/app-registry deployment support, TrueNAS SCALE and
-Portainer templates, tighter watched-path target-area scoring, clearer
-digipeater path handling, container health diagnostics, and Windows update
-reliability fixes. Existing `config.toml`, `propview.db`, cached map tiles, and
-user audio files are preserved by the installer.
+Version 1.9.0 adds live packet-flow animation to the APRS map, including
+station transmit bursts, directional movement, digipeater hop visualization,
+and selectable Off, Basic, and Enhanced modes. Existing `config.toml`,
+`propview.db`, cached map tiles, and user audio files are preserved by the
+installer.
 
 If you run the app as a headless Pi service and do not want browser launch
 attempts, set `[web].launch_browser = "none"` in `config.toml` or choose
 `Do not open automatically` in Settings - Web Interface.
+
+## Optional User login
+
+No tray menu or password is required to start a headless installation. In **Settings → Security**, **Enable User login** is off by default without an existing password. With login off, anyone who can reach the application can change settings and use transmit controls; the User login button is hidden. Enabling login is recommended for unattended or public-facing instances.
+
+Enable the toggle and set a password in the browser prompt. This works remotely over SSH-forwarded access or a trusted network/VPN. Existing configured passwords retain protection on upgrade; sign in to turn login off in Security. To reset a forgotten password for the standard service, run as the service's Linux user:
+
+```sh
+cd /opt/aprs-propview
+PROPVIEW_DATA_DIR=/opt/aprs-propview .venv/bin/python main.py --set-operator-password
+```
+
+Use the same data/config directory and account as the service if customized. The command enables login and revokes existing sessions.
 
 ## Remote Mobile Companion With Tailscale
 
@@ -90,6 +108,16 @@ To install for a specific Linux user:
 ```bash
 sudo APRS_PROPVIEW_USER=pi bash ./scripts/install_linux.sh
 ```
+
+To install with a specific Python 3.11+ interpreter:
+
+```bash
+sudo PYTHON_BIN=/path/to/python3.11 bash ./scripts/install_linux.sh
+```
+
+Set `PYTHON_BIN` on the same `sudo` command line as shown above. Running
+`export PYTHON_BIN=/path/to/python3.11` before `sudo bash ...` may not work
+because many systems do not preserve user environment variables through `sudo`.
 
 To choose a different install directory or service name:
 
@@ -253,7 +281,9 @@ PropView serves map tiles through its local `/api/map-tiles/{z}/{x}/{y}` proxy,
 so cached tiles continue to display when the upstream OSM or custom XYZ tile
 server is offline. Cache each zoom level you care about separately; already
 cached tiles are reused, while uncached missing tiles remain blank until the
-upstream source is reachable again.
+upstream source is reachable again. The proxy won't fetch a tile above
+`map_tile_max_zoom` (19 for the default OpenStreetMap source), though tiles
+already in the cache are served at any zoom.
 
 ## Smart Beaconing
 

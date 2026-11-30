@@ -18,7 +18,31 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 if ! command -v "${PYTHON_BIN}" >/dev/null 2>&1; then
-  echo "Missing ${PYTHON_BIN}. Install python3 and python3-venv, then run this script again." >&2
+  echo "Missing ${PYTHON_BIN}. Install Python 3.11+ and the matching venv package, then run this script again." >&2
+  exit 1
+fi
+
+PYTHON_VERSION="$("${PYTHON_BIN}" - <<'PY'
+import sys
+print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+PY
+)"
+
+if ! "${PYTHON_BIN}" - <<'PY'
+import sys
+raise SystemExit(0 if sys.version_info >= (3, 11) else 1)
+PY
+then
+  cat >&2 <<EOF
+${PYTHON_BIN} is Python ${PYTHON_VERSION}, but APRS PropView requires Python 3.11 or newer.
+
+Raspberry Pi OS / Debian 11 (bullseye) commonly provides Python 3.9 as
+python3. Install a newer Python and rerun this installer with:
+
+  sudo PYTHON_BIN=/path/to/python3.11 bash ./scripts/install_linux.sh
+
+Or upgrade to an OS release that provides Python 3.11+.
+EOF
   exit 1
 fi
 
@@ -75,9 +99,31 @@ fi
 
 chown -R "${RUN_USER}:${RUN_USER}" "${INSTALL_DIR}"
 
+if [[ -x "${INSTALL_DIR}/.venv/bin/python" ]]; then
+  VENV_VERSION="$("${INSTALL_DIR}/.venv/bin/python" - <<'PY'
+import sys
+print(f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}")
+PY
+)"
+  if ! "${INSTALL_DIR}/.venv/bin/python" - <<'PY'
+import sys
+raise SystemExit(0 if sys.version_info >= (3, 11) else 1)
+PY
+  then
+    echo "Existing virtualenv uses Python ${VENV_VERSION}; recreating it with ${PYTHON_BIN}."
+    rm -rf "${INSTALL_DIR}/.venv"
+  fi
+fi
+
+if command -v apt-get >/dev/null 2>&1; then
+  apt-get update
+  apt-get install -y g++ libportaudio2
+fi
+
 sudo -u "${RUN_USER}" "${PYTHON_BIN}" -m venv "${INSTALL_DIR}/.venv"
 sudo -u "${RUN_USER}" "${INSTALL_DIR}/.venv/bin/python" -m pip install --upgrade pip
 sudo -u "${RUN_USER}" "${INSTALL_DIR}/.venv/bin/python" -m pip install -r "${INSTALL_DIR}/requirements.txt"
+sudo -u "${RUN_USER}" "${INSTALL_DIR}/.venv/bin/python" "${INSTALL_DIR}/native/build_modem.py"
 
 if [[ ! -f "${INSTALL_DIR}/config.toml" && -f "${INSTALL_DIR}/config.toml.example" ]]; then
   sudo -u "${RUN_USER}" cp "${INSTALL_DIR}/config.toml.example" "${INSTALL_DIR}/config.toml"
@@ -100,6 +146,9 @@ Type=simple
 User=${RUN_USER}
 Group=${RUN_GROUP}
 WorkingDirectory=${INSTALL_DIR}
+Environment=PROPVIEW_DEPLOYMENT=1
+Environment=PROPVIEW_DATA_DIR=${INSTALL_DIR}
+Environment=PROPVIEW_LAUNCH_BROWSER=none
 EnvironmentFile=-/etc/default/${SERVICE_NAME}
 ExecStart=${INSTALL_DIR}/.venv/bin/python ${INSTALL_DIR}/main.py
 Restart=on-failure

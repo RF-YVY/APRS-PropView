@@ -7,11 +7,11 @@ class PropViewMap {
         this.map = null;
         this.myMarker = null;
         this.myPosition = null; // {lat, lng}
-        this.rfMarkers = {};    // callsign -> marker
-        this.isMarkers = {};    // callsign -> marker
-        this.rfLines = {};      // callsign -> polyline
-        this.rfArrows = {};     // callsign -> [arrowhead markers]
-        this.rfLineData = {};   // callsign -> {last_heard, distance_km}
+        this.rfMarkers = Object.create(null);    // callsign -> marker
+        this.isMarkers = Object.create(null);    // callsign -> marker
+        this.rfLines = Object.create(null);      // callsign -> polyline
+        this.rfArrows = Object.create(null);     // callsign -> [arrowhead markers]
+        this.rfLineData = Object.create(null);   // callsign -> {last_heard, distance_km}
         this.showLines = true;
         this.showWatchedPaths = true;
         this.showRF = true;
@@ -25,12 +25,19 @@ class PropViewMap {
         this.rangeCircles = null;
         this.observedRangeLayer = null;
         this.watchedPathLayer = null;
+        this.localScopeLayer = null;
+        this.maidenheadGrid = null;
         this.ambientLayer = null;
         this.propagationAura = null;
         this._lastPropagationData = null;
         this._lastWatchedPaths = null;
         this._visualReadyAt = Date.now() + 4000;
         this._lastActivityMomentAt = 0;
+        this._packetAnimationCanvas = null;
+        this._packetAnimationContext = null;
+        this._packetAnimationFrame = null;
+        this._packetAnimationFlows = [];
+        this._packetAnimationMaxFlows = 20;
         this.visualizations = {
             propagationAura: true,
             pathReveal: true,
@@ -39,6 +46,7 @@ class PropViewMap {
             homeMarker: true,
             watchedPathFlow: true,
             activityMoments: true,
+            packetAnimation: 'basic',
         };
         this.pickMode = false;
         this.objectMode = false;
@@ -47,9 +55,9 @@ class PropViewMap {
         this.darkMode = true;
         this.typeFilters = new Set();  // empty = show all, otherwise set of visible category keys
         // Track station symbol metadata for type filtering
-        this.stationMeta = {};  // callsign -> {source, symbol_table, symbol_code, category}
+        this.stationMeta = Object.create(null);  // callsign -> {source, symbol_table, symbol_code, category}
         this.myCallsign = '';   // own callsign for path filtering
-        this.hopMarkers = {};   // callsign -> [circleMarker, ...] for digi hop waypoints
+        this.hopMarkers = Object.create(null);   // callsign -> [circleMarker, ...] for digi hop waypoints
         this.showLabels = false;   // callsign labels toggle
         this.autoFit = false;      // auto-zoom to fit all stations
         this._userInteracted = false; // true when user manually pans/zooms
@@ -58,6 +66,8 @@ class PropViewMap {
         this._observedRangeFetchedAt = 0;
         this._observedRangeRequest = null;
         this.weatherOverlayConfig = {
+            satellite_imagery_enabled: false,
+            satellite_imagery_opacity: 0.35,
             radar_enabled: false,
             radar_provider: 'rainviewer',
             radar_opacity: 0.55,
@@ -67,6 +77,8 @@ class PropViewMap {
         };
         this.weatherAlerts = [];
         this.weatherAlertLayer = null;
+        this.satelliteImageryLayer = null;
+        this.radarUIOverrides = {};
         this.radarFrames = [];
         this.radarTileLayers = [];
         this.radarStaticLayer = null;
@@ -75,6 +87,9 @@ class PropViewMap {
         this.radarMetadata = null;
         this.radarMetadataFetchedAt = 0;
         this.radarMetadataRequest = null;
+        this.lightningLayer = null;
+        this.lightningRenderer = null;
+        this.lightningFlashes = [];
         this.baseTileLayer = null;
         this.mapTileConfig = this._defaultTileConfig();
         this.myStationInfo = { symbol_table: '/', symbol_code: '#' };
@@ -89,6 +104,14 @@ class PropViewMap {
     }
 
     init(lat, lng) {
+        // Popup "Send Message" buttons carry the callsign in a data attribute
+        // rather than an inline onclick, so packet text never becomes script.
+        // Capture phase, because Leaflet stops click propagation inside popups.
+        document.addEventListener('click', (event) => {
+            const button = event.target.closest?.('[data-message-call]');
+            if (button) window.pvMessages?.startNewMessage?.(button.dataset.messageCall);
+        }, true);
+
         // Default to center of US if no position
         lat = lat || 39.8;
         lng = lng || -98.5;
@@ -112,15 +135,26 @@ class PropViewMap {
         this.isLayer = L.layerGroup().addTo(this.map);
         this.spiderLayer = L.layerGroup().addTo(this.map);
         this.watchedPathLayer = L.layerGroup().addTo(this.map);
+        this.localScopeLayer = L.layerGroup().addTo(this.map);
+        this.maidenheadGrid = new window.MaidenheadGrid(this.map);
+        this.map.createPane('satelliteImageryPane');
+        this.map.getPane('satelliteImageryPane').style.zIndex = 205;
+        this.map.getPane('satelliteImageryPane').style.pointerEvents = 'none';
         this.map.createPane('ambientPane');
         this.map.getPane('ambientPane').style.zIndex = 210;
         this.map.getPane('ambientPane').style.pointerEvents = 'none';
         this.ambientLayer = L.layerGroup([], { pane: 'ambientPane' }).addTo(this.map);
+        this._initPacketAnimationCanvas();
         this.map.createPane('weatherRadarPane');
         this.map.getPane('weatherRadarPane').style.zIndex = 320;
         this.map.getPane('weatherRadarPane').style.pointerEvents = 'none';
         this.map.createPane('weatherAlertPane');
         this.map.getPane('weatherAlertPane').style.zIndex = 430;
+        this.map.createPane('lightningPane');
+        this.map.getPane('lightningPane').style.zIndex = 390;
+        this.map.getPane('lightningPane').style.pointerEvents = 'none';
+        this.lightningRenderer = L.canvas({ pane: 'lightningPane', padding: 0.5 });
+        this.lightningLayer = L.layerGroup().addTo(this.map);
 
         // Add legend
         this._addLegend();
@@ -221,6 +255,7 @@ class PropViewMap {
     }
 
     setVisualizationConfig(config = {}) {
+        const packetAnimation = String(config.visual_packet_animation || 'basic').toLowerCase();
         this.visualizations = {
             propagationAura: config.visual_propagation_aura ?? true,
             pathReveal: config.visual_path_reveal ?? true,
@@ -229,7 +264,9 @@ class PropViewMap {
             homeMarker: config.visual_home_marker ?? true,
             watchedPathFlow: config.visual_watched_path_flow ?? true,
             activityMoments: config.visual_activity_moments ?? true,
+            packetAnimation: ['off', 'basic', 'enhanced'].includes(packetAnimation) ? packetAnimation : 'basic',
         };
+        if (this.visualizations.packetAnimation === 'off') this._clearPacketAnimations();
         this._applyVisualizationClasses();
         if (this.myPosition) {
             this.setMyPosition(this.myPosition.lat, this.myPosition.lng, this.myCallsign, this.myStationInfo);
@@ -245,6 +282,293 @@ class PropViewMap {
         panel.classList.toggle('visual-condition-backdrop', !!this.visualizations.conditionBackdrop);
         panel.classList.toggle('visual-home-marker', !!this.visualizations.homeMarker);
         document.documentElement.classList.toggle('visual-condition-backdrop', !!this.visualizations.conditionBackdrop);
+    }
+
+    _prefersReducedMotion() {
+        return typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+
+    _initPacketAnimationCanvas() {
+        if (!this.map || this._packetAnimationCanvas) return;
+        const container = this.map.getContainer();
+        const canvas = document.createElement('canvas');
+        canvas.className = 'packet-animation-canvas';
+        canvas.setAttribute('aria-hidden', 'true');
+        container.appendChild(canvas);
+        this._packetAnimationCanvas = canvas;
+        this._packetAnimationContext = canvas.getContext('2d');
+        this._resizePacketAnimationCanvas();
+        this.map.on('resize move zoom', () => this._resizePacketAnimationCanvas());
+    }
+
+    _resizePacketAnimationCanvas() {
+        const canvas = this._packetAnimationCanvas;
+        const ctx = this._packetAnimationContext;
+        if (!canvas || !ctx || !this.map) return;
+        const size = this.map.getSize();
+        const dpr = Math.min(1.5, Math.max(1, Number(window.devicePixelRatio) || 1));
+        const width = Math.max(1, Math.round(size.x * dpr));
+        const height = Math.max(1, Math.round(size.y * dpr));
+        if (canvas.width !== width || canvas.height !== height) {
+            canvas.width = width;
+            canvas.height = height;
+            canvas.style.width = `${size.x}px`;
+            canvas.style.height = `${size.y}px`;
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+
+    _clearPacketAnimations() {
+        this._packetAnimationFlows = [];
+        if (this._packetAnimationFrame) {
+            cancelAnimationFrame(this._packetAnimationFrame);
+            this._packetAnimationFrame = null;
+        }
+        const canvas = this._packetAnimationCanvas;
+        const ctx = this._packetAnimationContext;
+        if (canvas && ctx) ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+    }
+
+    _packetAnimationColor(packet) {
+        if (packet?.source === 'aprs_is') return '#58a6ff';
+        if (packet?.source === 'tx') return packet?.digipeated_by_me ? '#d29922' : '#ff7b72';
+        return packet?.digipeated_by_me ? '#d29922' : '#f85149';
+    }
+
+    _packetMarkerForCall(callsign, source = '') {
+        const wanted = String(callsign || '').toUpperCase();
+        if (!wanted) return null;
+        const find = (markers) => {
+            const key = Object.keys(markers || {}).find((call) => call.toUpperCase() === wanted);
+            return key ? markers[key] : null;
+        };
+        if (source === 'rf') return find(this.rfMarkers) || find(this.isMarkers);
+        if (source === 'aprs_is') return find(this.isMarkers) || find(this.rfMarkers);
+        return find(this.rfMarkers) || find(this.isMarkers);
+    }
+
+    _pulsePacketMarker(marker, color, strength = 'basic') {
+        if (!marker || this._prefersReducedMotion()) return;
+        const markerElement = marker.getElement?.();
+        const visual = markerElement?.querySelector('.aprs-emoji-marker');
+        if (!visual) return;
+        visual.classList.remove('packet-origin-burst', 'packet-origin-burst-enhanced');
+        visual.style.setProperty('--packet-burst-color', color || '#f85149');
+        void visual.offsetWidth;
+        visual.classList.add('packet-origin-burst');
+        if (strength === 'enhanced') visual.classList.add('packet-origin-burst-enhanced');
+        setTimeout(() => {
+            visual.classList.remove('packet-origin-burst', 'packet-origin-burst-enhanced');
+        }, strength === 'enhanced' ? 1500 : 1100);
+    }
+
+    _packetRoute(packet) {
+        if (!this.myPosition) return [];
+        const source = packet?.source || '';
+        if (source === 'tx') return [];
+        const sourceMarker = this._packetMarkerForCall(packet?.from_call, source);
+        if (!sourceMarker) return [];
+        const sourceLatLng = sourceMarker.getLatLng();
+        const route = [{ lat: sourceLatLng.lat, lng: sourceLatLng.lng, marker: sourceMarker }];
+
+        if (source === 'rf') {
+            for (const digiCall of this._parseDigiPath(packet?.path || '')) {
+                const marker = this._packetMarkerForCall(digiCall);
+                if (!marker) return [];
+                const ll = marker.getLatLng();
+                route.push({ lat: ll.lat, lng: ll.lng, marker });
+            }
+        }
+        route.push({
+            lat: this.myPosition.lat,
+            lng: this.myPosition.lng,
+            marker: this.myMarker,
+        });
+        return route;
+    }
+
+    animatePacketActivity(packet = {}) {
+        const mode = this.visualizations.packetAnimation || 'basic';
+        if (!this.map || mode === 'off' || this._prefersReducedMotion()) return;
+        if (Date.now() < this._visualReadyAt) return;
+        this._initPacketAnimationCanvas();
+        const color = this._packetAnimationColor(packet);
+
+        if (packet.source === 'tx') {
+            this._pulsePacketMarker(this.myMarker, color, mode);
+            return;
+        }
+
+        const sourceMarker = this._packetMarkerForCall(packet.from_call, packet.source);
+        if (!sourceMarker?.getElement?.()) return;
+        this._pulsePacketMarker(sourceMarker, color, mode);
+        const route = this._packetRoute(packet);
+        if (route.length < 2) return;
+
+        const segmentCount = route.length - 1;
+        const duration = mode === 'enhanced'
+            ? Math.min(5200, 1250 + segmentCount * 900)
+            : Math.min(3000, 1100 + segmentCount * 450);
+        if (this._packetAnimationFlows.length >= this._packetAnimationMaxFlows) {
+            this._packetAnimationFlows.shift();
+        }
+        this._packetAnimationFlows.push({
+            route,
+            color,
+            mode,
+            startedAt: performance.now(),
+            duration,
+            pulsedHops: new Set([0]),
+            internet: packet.source === 'aprs_is',
+        });
+        if (!this._packetAnimationFrame) {
+            this._packetAnimationFrame = requestAnimationFrame((now) => this._renderPacketAnimations(now));
+        }
+    }
+
+    _screenRoute(route) {
+        return route.map((point) => {
+            const screen = this.map.latLngToContainerPoint([point.lat, point.lng]);
+            return { x: screen.x, y: screen.y, marker: point.marker };
+        });
+    }
+
+    _routeMetrics(points) {
+        const lengths = [];
+        let total = 0;
+        for (let i = 0; i < points.length - 1; i++) {
+            const length = Math.hypot(points[i + 1].x - points[i].x, points[i + 1].y - points[i].y);
+            lengths.push(length);
+            total += length;
+        }
+        return { lengths, total };
+    }
+
+    _pointAlongRoute(points, metrics, progress) {
+        if (!points.length) return { x: 0, y: 0 };
+        if (metrics.total <= 0) return { ...points[points.length - 1] };
+        let remaining = Math.max(0, Math.min(1, progress)) * metrics.total;
+        for (let i = 0; i < metrics.lengths.length; i++) {
+            const length = metrics.lengths[i];
+            if (remaining <= length || i === metrics.lengths.length - 1) {
+                const t = length > 0 ? Math.min(1, remaining / length) : 1;
+                return {
+                    x: points[i].x + (points[i + 1].x - points[i].x) * t,
+                    y: points[i].y + (points[i + 1].y - points[i].y) * t,
+                };
+            }
+            remaining -= length;
+        }
+        return { ...points[points.length - 1] };
+    }
+
+    _drawPacketRouteBase(ctx, points, flow, opacity) {
+        if (points.length < 2) return;
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        points.slice(1).forEach((point) => ctx.lineTo(point.x, point.y));
+        ctx.strokeStyle = flow.color;
+        ctx.globalAlpha = opacity;
+        ctx.lineWidth = flow.mode === 'enhanced' ? 2.2 : 1.8;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        if (flow.internet) ctx.setLineDash([3, 9]);
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    _drawBasicPacketFlow(ctx, points, flow, progress) {
+        const fade = Math.min(1, (1 - progress) * 3);
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(points[0].x, points[0].y);
+        points.slice(1).forEach((point) => ctx.lineTo(point.x, point.y));
+        ctx.strokeStyle = flow.color;
+        ctx.globalAlpha = 0.85 * fade;
+        ctx.lineWidth = 2.6;
+        ctx.lineCap = 'round';
+        ctx.setLineDash(flow.internet ? [2, 12] : [7, 13]);
+        ctx.lineDashOffset = -progress * 150;
+        ctx.shadowColor = flow.color;
+        ctx.shadowBlur = 5;
+        ctx.stroke();
+        ctx.restore();
+    }
+
+    _drawEnhancedPacketFlow(ctx, points, metrics, flow, progress) {
+        const trailStart = Math.max(0, progress - 0.22);
+        const samples = 18;
+        const trail = [];
+        for (let i = 0; i <= samples; i++) {
+            trail.push(this._pointAlongRoute(points, metrics, trailStart + (progress - trailStart) * (i / samples)));
+        }
+        const head = trail[trail.length - 1];
+        const tail = trail[0];
+        const gradient = ctx.createLinearGradient(tail.x, tail.y, head.x, head.y);
+        gradient.addColorStop(0, 'rgba(255,255,255,0)');
+        gradient.addColorStop(0.35, flow.color);
+        gradient.addColorStop(1, '#ffffff');
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(trail[0].x, trail[0].y);
+        trail.slice(1).forEach((point) => ctx.lineTo(point.x, point.y));
+        ctx.strokeStyle = gradient;
+        ctx.globalAlpha = Math.min(1, (1 - progress) * 6);
+        ctx.lineWidth = 4;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.shadowColor = flow.color;
+        ctx.shadowBlur = 10;
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(head.x, head.y, 4.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowBlur = 14;
+        ctx.fill();
+        ctx.restore();
+    }
+
+    _pulseReachedHops(flow, points, metrics, progress) {
+        if (flow.mode !== 'enhanced' || metrics.total <= 0) return;
+        let traversed = 0;
+        for (let i = 1; i < points.length; i++) {
+            traversed += metrics.lengths[i - 1] || 0;
+            if (progress >= traversed / metrics.total && !flow.pulsedHops.has(i)) {
+                flow.pulsedHops.add(i);
+                this._pulsePacketMarker(flow.route[i]?.marker, flow.color, 'enhanced');
+            }
+        }
+    }
+
+    _renderPacketAnimations(now) {
+        this._packetAnimationFrame = null;
+        const canvas = this._packetAnimationCanvas;
+        const ctx = this._packetAnimationContext;
+        if (!canvas || !ctx || !this.map || this.visualizations.packetAnimation === 'off') return;
+        this._resizePacketAnimationCanvas();
+        ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+        const active = [];
+        for (const flow of this._packetAnimationFlows) {
+            const progress = Math.max(0, Math.min(1, (now - flow.startedAt) / flow.duration));
+            const points = this._screenRoute(flow.route);
+            const metrics = this._routeMetrics(points);
+            this._drawPacketRouteBase(ctx, points, flow, flow.mode === 'enhanced' ? 0.2 : 0.12);
+            if (flow.mode === 'enhanced') {
+                this._drawEnhancedPacketFlow(ctx, points, metrics, flow, progress);
+            } else {
+                this._drawBasicPacketFlow(ctx, points, flow, progress);
+            }
+            this._pulseReachedHops(flow, points, metrics, progress);
+            if (progress < 1) active.push(flow);
+        }
+        this._packetAnimationFlows = active;
+        if (active.length) {
+            this._packetAnimationFrame = requestAnimationFrame((nextNow) => this._renderPacketAnimations(nextNow));
+        } else {
+            ctx.clearRect(0, 0, canvas.clientWidth, canvas.clientHeight);
+        }
     }
 
     setPropagationVisuals(data = {}) {
@@ -442,7 +766,7 @@ class PropViewMap {
         if (this._observedRangeRequest) return this._observedRangeRequest;
 
         this._observedRangeRequest = (async () => {
-            const resp = await fetch('/api/analytics/observed-range?hours=24');
+            const resp = await fetch(`/api/analytics/observed-range?hours=168&${window.pvHistoryQuery()}`);
             const data = await resp.json();
 
             // Remove old observed range layer
@@ -551,6 +875,65 @@ class PropViewMap {
         });
     }
 
+    _drawLocalScope(lat, lng, label, primaryRadiusMeters = 0) {
+        if (!this.map || !this.localScopeLayer) return false;
+        this.localScopeLayer.clearLayers();
+        const ringsMiles = [25, 50, 100];
+        ringsMiles.forEach((miles) => {
+            L.circle([lat, lng], {
+                radius: miles * 1609.344,
+                color: '#39d5ff',
+                weight: miles === 100 ? 1.5 : 1,
+                opacity: .6,
+                fillOpacity: .015,
+                dashArray: miles === 100 ? '' : '5 7',
+                interactive: false,
+            }).addTo(this.localScopeLayer);
+        });
+        if (primaryRadiusMeters > 0) {
+            L.circle([lat, lng], {
+                radius: primaryRadiusMeters,
+                color: '#ffd33d',
+                weight: 2,
+                opacity: .85,
+                fillColor: '#ffd33d',
+                fillOpacity: .025,
+                dashArray: '8 5',
+                interactive: false,
+            }).addTo(this.localScopeLayer);
+        }
+        L.marker([lat, lng], {
+            icon: L.divIcon({ className: 'local-scope-label', html: this._escapeHtml(label), iconSize: [130, 22], iconAnchor: [65, 11] }),
+            interactive: false,
+        }).addTo(this.localScopeLayer);
+        this.map.setView([lat, lng], 8, { animate: true });
+        return true;
+    }
+
+    toggleLocalScope(button) {
+        if (!this.map || !this.myPosition || !this.localScopeLayer) return false;
+        const active = !button?.classList.contains('active');
+        if (!active) {
+            this.localScopeLayer.clearLayers();
+        } else {
+            this._drawLocalScope(this.myPosition.lat, this.myPosition.lng, `${this.myCallsign || 'QTH'} LOCAL SCOPE`);
+        }
+        button?.classList.toggle('active', active);
+        return active;
+    }
+
+    focusWatchScopeByIndex(index) {
+        const item = this._lastWatchedPaths?.opportunities?.[Number(index)];
+        if (!item) return false;
+        const lat = Number(item.target_latitude);
+        const lng = Number(item.target_longitude);
+        if (!Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+        const radiusMeters = Math.max(0, Number(item.target_area_radius_km || 0)) * 1000;
+        this._drawLocalScope(lat, lng, `${item.callsign || 'WATCH'} SCOPE`, radiusMeters);
+        document.getElementById('btn-local-scope')?.classList.add('active');
+        return true;
+    }
+
     _watchedPathColor(confidence) {
         switch ((confidence || 'none').toLowerCase()) {
             case 'high': return '#3fb950';
@@ -561,7 +944,7 @@ class PropViewMap {
     }
 
     addOrUpdateStation(station, options = {}) {
-        if (!station.latitude || !station.longitude) return;
+        if (!window.pvUI.validPosition(station.latitude, station.longitude)) return;
         if (station.latitude === 0 && station.longitude === 0) return;
 
         const source = station.source;
@@ -599,7 +982,7 @@ class PropViewMap {
         const aprsFiUrl = `https://aprs.fi/info/a/${encodeURIComponent(call || '')}`;
 
         // Determine direct-heard vs via-digi for RF stations
-        const isDirect = source === 'rf' ? this._isDirectPath(station.last_path) : null;
+        const isDirect = source === 'rf' ? (station.is_direct ?? this._isDirectPath(station.last_path)) : null;
         // Store metadata for type and path filtering
         this.stationMeta[call] = { source, symbol_table: symTable, symbol_code: symCode, category, last_heard: station.last_heard || 0, is_direct: isDirect, station: { ...station } };
 
@@ -644,7 +1027,7 @@ class PropViewMap {
                 <tr><td class="popup-lbl">Position</td><td>${lat.toFixed(4)}, ${lng.toFixed(4)}</td></tr>
             </table>
             <div class="popup-actions">
-                <button type="button" class="popup-action-btn" onclick="window.pvMessages?.startNewMessage?.('${safeCall}')">Send Message</button>
+                <button type="button" class="popup-action-btn" data-message-call="${safeCall}">Send Message</button>
                 <a class="popup-action-btn" href="${aprsFiUrl}" target="_blank" rel="noopener noreferrer">aprs.fi</a>
             </div>
         `;
@@ -868,12 +1251,12 @@ class PropViewMap {
         this.rfLayer.clearLayers();
         this.isLayer.clearLayers();
         this.lineLayer.clearLayers();
-        this.rfMarkers = {};
-        this.isMarkers = {};
-        this.rfLines = {};
-        this.rfArrows = {};
-        this.rfLineData = {};
-        this.hopMarkers = {};
+        this.rfMarkers = Object.create(null);
+        this.isMarkers = Object.create(null);
+        this.rfLines = Object.create(null);
+        this.rfArrows = Object.create(null);
+        this.rfLineData = Object.create(null);
+        this.hopMarkers = Object.create(null);
     }
 
     /**
@@ -1103,19 +1486,7 @@ class PropViewMap {
     /**
      * Determine if an RF station was heard directly (no used digi callsign hops).
      */
-    _isDirectPath(path) {
-        if (!path) return true;
-        const aliasRe = /^(WIDE|RELAY|TRACE|TCPIP|qA[A-Z])\d?(-\d)?$/i;
-        for (const part of path.split(',')) {
-            const hop = part.trim();
-            if (!hop) continue;
-            if (hop.endsWith('*')) {
-                const call = hop.slice(0, -1);
-                if (!aliasRe.test(call)) return false;
-            }
-        }
-        return true;
-    }
+    _isDirectPath(path) { return window.pvUI.directPath(path); }
 
     _formatBearing(heading) {
         if (heading == null || Number.isNaN(Number(heading))) return '';
@@ -1274,6 +1645,11 @@ class PropViewMap {
     }
 
     setLineStyle(nextStyle = {}) {
+        if (typeof nextStyle.enabled === 'boolean') {
+            this.showLines = nextStyle.enabled;
+            if (this.showLines) this.map.addLayer(this.lineLayer);
+            else this.map.removeLayer(this.lineLayer);
+        }
         const current = this.lineStyle || {};
         const colorMode = nextStyle.colorMode || current.colorMode || 'distance';
         const pattern = nextStyle.pattern || current.pattern || 'solid';
@@ -1327,6 +1703,7 @@ class PropViewMap {
             visible = false;
         }
 
+        visible = visible && this.showLines && this.showRF;
         if (visible) {
             if (!this.lineLayer.hasLayer(line)) this.lineLayer.addLayer(line);
             hops.forEach(m => { if (!this.lineLayer.hasLayer(m)) this.lineLayer.addLayer(m); });
@@ -1632,6 +2009,7 @@ class PropViewMap {
 
     _saveUIState() {
         const state = {
+            radarUIOverrides: this.radarUIOverrides,
             showLines: this.showLines,
             showWatchedPaths: this.showWatchedPaths,
             showRF: this.showRF,
@@ -1654,6 +2032,12 @@ class PropViewMap {
         let state;
         try { state = JSON.parse(localStorage.getItem('pvMapUI')); } catch {}
         if (!state) return;
+
+        for (const key of ['radar_enabled', 'radar_animate']) {
+            if (typeof state.radarUIOverrides?.[key] === 'boolean') {
+                this.radarUIOverrides[key] = state.radarUIOverrides[key];
+            }
+        }
 
         // Restore toggles
         if (state.showLines === false) {
@@ -1692,7 +2076,12 @@ class PropViewMap {
             this.darkMode = false;
             this.map.getContainer().classList.remove('dark-tiles');
             const btn = document.getElementById('btn-toggle-theme');
-            if (btn) { btn.classList.remove('active'); btn.textContent = '☀️'; btn.title = 'Switch to dark map'; }
+            if (btn) {
+                btn.classList.remove('active');
+                btn.textContent = '☀️';
+                btn.title = 'Switch to dark map';
+                btn.setAttribute('aria-label', 'Switch to dark map');
+            }
         }
 
         // Restore labels
@@ -1787,6 +2176,7 @@ class PropViewMap {
         } else {
             this.map.removeLayer(this.rfLayer);
         }
+        this.applyAllLineTimeFilters();
         this._saveUIState();
         return this.showRF;
     }
@@ -1810,8 +2200,19 @@ class PropViewMap {
     }
 
     _bindControls() {
+        document.getElementById('btn-toggle-radar')?.addEventListener('click', () => {
+            this._toggleRadarControl('radar_enabled');
+        });
+        document.getElementById('btn-toggle-radar-loop')?.addEventListener('click', () => {
+            this._toggleRadarControl('radar_animate');
+        });
+
         document.getElementById('btn-center-map')?.addEventListener('click', () => {
             this.centerOnStation();
+        });
+
+        document.getElementById('btn-local-scope')?.addEventListener('click', (event) => {
+            this.toggleLocalScope(event.currentTarget);
         });
 
         document.getElementById('btn-toggle-lines')?.addEventListener('click', (e) => {
@@ -1832,6 +2233,12 @@ class PropViewMap {
         document.getElementById('btn-toggle-direct-rf')?.addEventListener('click', (e) => {
             const active = this.toggleDirectRFOnly();
             e.target.classList.toggle('active', active);
+        });
+
+        document.getElementById('btn-toggle-maidenhead')?.addEventListener('click', (e) => {
+            const active = this.maidenheadGrid?.toggle() || false;
+            e.currentTarget.classList.toggle('active', active);
+            e.currentTarget.textContent = active ? 'Pick Grid' : 'Grid';
         });
 
         document.getElementById('line-time-filter')?.addEventListener('change', (e) => {
@@ -1878,11 +2285,19 @@ class PropViewMap {
             e.target.classList.add('active');
         });
 
+        document.getElementById('btn-open-map-object-editor')?.addEventListener('click', () => {
+            if (typeof window.pvCloseSettingsPane === 'function') {
+                window.pvCloseSettingsPane();
+            }
+            document.getElementById('btn-create-object')?.click();
+        });
+
         document.getElementById('btn-toggle-theme')?.addEventListener('click', (e) => {
             const dark = this.toggleTheme();
             e.target.classList.toggle('active', dark);
             e.target.textContent = dark ? '🌙' : '☀️';
             e.target.title = dark ? 'Switch to light map' : 'Switch to dark map';
+            e.target.setAttribute('aria-label', e.target.title);
         });
     }
 
@@ -1900,13 +2315,17 @@ class PropViewMap {
         btn.addEventListener('click', (e) => {
             e.stopPropagation();
             popover.classList.toggle('open');
+            btn.setAttribute('aria-expanded',String(popover.classList.contains('open')));
         });
         document.addEventListener('click', (e) => {
             if (!popover.contains(e.target) && e.target !== btn) {
                 popover.classList.remove('open');
+                btn.setAttribute('aria-expanded','false');
             }
         });
 
+        const enabled = document.getElementById('line-enabled');
+        enabled?.addEventListener('change', () => this.setLineStyle({enabled: enabled.checked}));
         const update = () => this.setLineStyle({
             colorMode: colorMode?.value,
             customColor: customColor?.value,
@@ -1927,6 +2346,8 @@ class PropViewMap {
 
     _syncLineStyleControls() {
         const style = this.lineStyle || {};
+        const enabled = document.getElementById('line-enabled');
+        if (enabled) enabled.checked = this.showLines;
         const setValue = (id, value) => {
             const el = document.getElementById(id);
             if (el && el.value !== String(value)) el.value = String(value);
@@ -2169,6 +2590,7 @@ class PropViewMap {
 
     enableObjectMode() {
         this.objectMode = true;
+        this._setWeatherAlertInteractivity(false);
         this.map.getContainer().style.cursor = 'crosshair';
         let banner = document.getElementById('pick-mode-banner');
         if (!banner) {
@@ -2190,6 +2612,7 @@ class PropViewMap {
 
     disableObjectMode() {
         this.objectMode = false;
+        this._setWeatherAlertInteractivity(true);
         this.map.getContainer().style.cursor = '';
         document.getElementById('btn-create-object')?.classList.remove('active');
         const banner = document.getElementById('pick-mode-banner');
@@ -2198,6 +2621,11 @@ class PropViewMap {
             this.map.off('click', this._objectHandler);
             this._objectHandler = null;
         }
+    }
+
+    _setWeatherAlertInteractivity(enabled) {
+        const pane = this.map?.getPane?.('weatherAlertPane');
+        if (pane) pane.style.pointerEvents = enabled ? '' : 'none';
     }
 
     _showObjectCreatePopup(lat, lng) {
@@ -2440,11 +2868,42 @@ class PropViewMap {
         this._updateLegendContent();
     }
 
+    _toggleRadarControl(key) {
+        const value = !this.weatherOverlayConfig[key];
+        this.radarUIOverrides[key] = value;
+        this.weatherOverlayConfig[key] = value;
+        this._syncRadarControls();
+        this._saveUIState();
+        this._updateRadarOverlay();
+    }
+
+    _syncRadarControls() {
+        const cfg = this.weatherOverlayConfig;
+        const radar = document.getElementById('btn-toggle-radar');
+        if (radar) {
+            radar.textContent = cfg.radar_enabled ? 'Radar: On' : 'Radar: Off';
+            radar.classList.toggle('active', !!cfg.radar_enabled);
+            radar.setAttribute('aria-pressed', String(!!cfg.radar_enabled));
+        }
+        const loop = document.getElementById('btn-toggle-radar-loop');
+        if (loop) {
+            const supported = (cfg.radar_provider || 'rainviewer') === 'rainviewer';
+            const active = supported && !!cfg.radar_animate;
+            loop.textContent = active ? 'Radar: Loop' : 'Radar: Static';
+            loop.classList.toggle('active', active);
+            loop.setAttribute('aria-pressed', String(active));
+            loop.disabled = !cfg.radar_enabled || !supported;
+            loop.title = supported ? 'Switch radar between loop and latest static frame' : 'This radar source supports static imagery only';
+        }
+    }
+
     setWeatherOverlayConfig(config) {
         this.weatherOverlayConfig = {
             ...this.weatherOverlayConfig,
             ...(config || {}),
+            ...this.radarUIOverrides,
         };
+        this._syncRadarControls();
         this._applyWeatherOverlayConfig();
     }
 
@@ -2454,8 +2913,40 @@ class PropViewMap {
     }
 
     _applyWeatherOverlayConfig() {
+        this._updateSatelliteImageryOverlay();
         this._renderWeatherAlertLayer();
         this._updateRadarOverlay();
+    }
+
+    _updateSatelliteImageryOverlay() {
+        const cfg = this.weatherOverlayConfig || {};
+        if (!cfg.satellite_imagery_enabled) {
+            if (this.satelliteImageryLayer) {
+                this.satelliteImageryLayer.remove();
+                this.satelliteImageryLayer = null;
+            }
+            return;
+        }
+
+        const opacity = Number(cfg.satellite_imagery_opacity) || 0.35;
+        if (this.satelliteImageryLayer) {
+            this.satelliteImageryLayer.setOpacity(opacity);
+            return;
+        }
+
+        this.satelliteImageryLayer = L.tileLayer(
+            'https://gis.nnvl.noaa.gov/arcgis/rest/services/GOES/GOES_current/ImageServer/tile/{z}/{y}/{x}',
+            {
+                pane: 'satelliteImageryPane',
+                opacity,
+                minZoom: 0,
+                maxZoom: 23,
+                maxNativeZoom: 23,
+                updateWhenIdle: false,
+                className: 'weather-satellite-tile-layer',
+                attribution: 'Satellite: NOAA/NESDIS',
+            },
+        ).addTo(this.map);
     }
 
     _renderWeatherAlertLayer() {
@@ -2530,6 +3021,9 @@ class PropViewMap {
         }
 
         const frames = await this._getRadarFrames();
+        // A fetch can finish after the user hides radar or changes providers.
+        if (!this.weatherOverlayConfig.radar_enabled ||
+            (this.weatherOverlayConfig.radar_provider || 'rainviewer') !== provider) return;
         if (!frames.length) {
             this._clearRadarOverlay();
             return;
@@ -2655,6 +3149,9 @@ class PropViewMap {
         this._stopRadarAnimation();
         if (!this.radarTileLayers.length) return;
 
+        if (!this.weatherOverlayConfig?.radar_animate) {
+            this.radarFrameIndex = this.radarTileLayers.length - 1;
+        }
         this._applyRadarOpacity();
 
         if (!this.weatherOverlayConfig?.radar_animate || this.radarTileLayers.length < 2) return;
@@ -2690,10 +3187,79 @@ class PropViewMap {
         this.radarFrameIndex = 0;
     }
 
+    updateLightning(data) {
+        if (!this.lightningLayer) return;
+        this.lightningLayer.clearLayers();
+        this.lightningFlashes = [];
+        if (!data?.enabled || data.stale || !Array.isArray(data.flashes)) return;
+
+        const now = Date.now() / 1000;
+        const historySeconds = Math.max(60, Number(data.history_minutes || 10) * 60);
+        const baseOpacity = Math.max(0.1, Math.min(1, Number(data.opacity || 0.8)));
+        const flashes = data.flashes.slice(-5000).filter((flash) => (
+            Number.isFinite(Number(flash.lat)) && Number.isFinite(Number(flash.lon))
+        ));
+        this.lightningFlashes = flashes;
+        const recentIcons = new Set(
+            flashes.filter((flash) => now - Number(flash.timestamp || 0) <= 60).slice(-250),
+        );
+        flashes.forEach((flash) => {
+            const age = Math.max(0, now - Number(flash.timestamp || now));
+            const freshness = Math.max(0.15, 1 - age / historySeconds);
+            const recent = age <= 60;
+            if (recentIcons.has(flash)) {
+                L.marker([flash.lat, flash.lon], {
+                    pane: 'lightningPane',
+                    icon: L.divIcon({
+                        className: 'lightning-flash-icon',
+                        html: '⚡',
+                        iconSize: [18, 18],
+                        iconAnchor: [9, 9],
+                    }),
+                    interactive: false,
+                    keyboard: false,
+                    opacity: baseOpacity * freshness,
+                }).addTo(this.lightningLayer);
+                return;
+            }
+            L.circleMarker([flash.lat, flash.lon], {
+                renderer: this.lightningRenderer,
+                pane: 'lightningPane',
+                radius: recent ? 4 : 2.5,
+                color: recent ? '#fff2a8' : '#39d5ff',
+                weight: recent ? 1 : 0,
+                fillColor: recent ? '#ffd33d' : '#39d5ff',
+                fillOpacity: baseOpacity * freshness,
+                opacity: baseOpacity * freshness,
+                interactive: false,
+            }).addTo(this.lightningLayer);
+        });
+    }
+
+    focusNearestLightning() {
+        if (!this.map || !this.lightningFlashes.length) return false;
+        this.map.invalidateSize();
+        const now = Date.now() / 1000;
+        const recent = this.lightningFlashes.filter((flash) => now - Number(flash.timestamp || 0) <= 60);
+        const candidates = recent.length ? recent : this.lightningFlashes;
+        let nearest = candidates[candidates.length - 1];
+        if (this.myPosition) {
+            nearest = candidates.reduce((best, flash) => {
+                const distance = this.map.distance(this.myPosition, [flash.lat, flash.lon]);
+                return !best || distance < best.distance ? { flash, distance } : best;
+            }, null)?.flash || nearest;
+        }
+        const cluster = candidates.filter((flash) => (
+            this.map.distance([nearest.lat, nearest.lon], [flash.lat, flash.lon]) <= 300000
+        ));
+        const bounds = L.latLngBounds((cluster.length ? cluster : [nearest]).map((flash) => [flash.lat, flash.lon]));
+        this.map.fitBounds(bounds, { padding: [35, 35], maxZoom: 7 });
+        return true;
+    }
+
     _escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text || '';
-        return div.innerHTML;
+        // Also escapes quotes, so the result is safe inside attribute values.
+        return String(text || '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
     }
 
     /**

@@ -1,13 +1,24 @@
 """FastAPI web application — serves UI and WebSocket endpoints."""
 
 import asyncio
+from copy import deepcopy
+from server.config_io import apply_config, atomic_write
+from server.operator_auth import (
+    OperatorAuth, COOKIE, install_access_control, public_config, public_status,
+    public_packet, public_station, public_weather, public_socket_message, public_propagation, same_origin,
+)
+from server.config import tomllib
+from server.analytics_routes import register_analytics_routes
+from server.resource_limits import PublicRequestLimits, TileCacheBudget, peer_key
 import base64
 import binascii
 import hashlib
+import json
 import mimetypes
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import time
 import logging
@@ -27,6 +38,7 @@ from server.config import (
     Config, StationConfig, DigiConfig, IGateConfig, APRSISConfig,
     KISSSerialConfig, KISSTCPConfig, RFPortConfig, WatchedPathConfig, WebConfig, DatabaseConfig, TrackingConfig,
     MessagingConfig, AlertsConfig, PropagationConfig, WeatherConfig, GPSConfig, MQTTConfig,
+    CLUB_DISPLAY_SCENES, TRACKING_CLEANUP_INTERVAL_RANGE, TRACKING_MAX_STATION_AGE_RANGE,
 )
 from server.callbook import CallbookCredentials, lookup_callsign
 from server.browser_launch import available_browsers, browser_ids
@@ -39,6 +51,10 @@ from server.alerts import AlertConfig, AlertManager
 from server.aprs_is import APRSISClient
 from server.aprs_parser import parse_packet
 from server.weather import WeatherManager
+from server.lightning import LightningManager
+from server.source_health import build_source_health
+from server.space_weather import SpaceWeatherManager
+from server.external_propagation import PskReporterManager
 from server.update_checker import UpdateChecker, _github_ssl_context
 
 logger = logging.getLogger("propview.app")
@@ -65,6 +81,40 @@ ALERT_AUDIO_EXTS = {".wav", ".mp3"}
 MAX_ALERT_AUDIO_BYTES = 15 * 1024 * 1024
 MAP_TILE_CACHE_DIR = Path(os.environ.get("PROPVIEW_MAP_TILE_CACHE_DIR") or (RUNTIME_DATA_DIR / "map_tile_cache")).expanduser()
 MAX_TILE_CACHE_REQUEST = 800
+MAX_TILE_BYTES = 1024 * 1024
+CONTENT_SECURITY_POLICY = "script-src 'self'; object-src 'none'; base-uri 'self'"
+
+
+class ContentSecurityPolicyMiddleware:
+    """Send CONTENT_SECURITY_POLICY on every HTTP response.
+
+    Script runs only from files this server ships, so markup that slips past
+    escaping cannot execute. Images, styles and connections are left open:
+    map tiles and overlays come from operator-chosen hosts. A plain ASGI
+    wrapper keeps this off the request path, unlike an @app.middleware hop.
+    """
+
+    _NAME = b"content-security-policy"
+    _VALUE = CONTENT_SECURITY_POLICY.encode("ascii")
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_policy(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                if not any(name.lower() == self._NAME for name, _ in headers):
+                    headers.append((self._NAME, self._VALUE))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_policy)
+TILE_CACHE_BUDGET = TileCacheBudget(MAP_TILE_CACHE_DIR)
 
 # ── Validation helpers ──────────────────────────────────────────────
 
@@ -284,21 +334,34 @@ def _download_tile(tile_url: str, z: int, x: int, y: int) -> Optional[Path]:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        # Frozen macOS/Python installs may have no usable default CA bundle.
+        # Keep system trust (including local enterprise roots) and add the
+        # certificate bundle shipped with the desktop application.
+        import certifi
+
+        context = ssl.create_default_context()
+        context.load_verify_locations(cafile=certifi.where())
+        with urllib.request.urlopen(req, timeout=10, context=context) as resp:
             status = getattr(resp, "status", 200)
             if status >= 400:
+                logger.warning('Map tile %s/%s/%s download returned HTTP %s', z, x, y, status)
                 return None
-            data = resp.read(1024 * 1024)
-    except Exception:
+            data = resp.read(MAX_TILE_BYTES + 1)
+    except Exception as exc:
+        # Do not log custom tile URLs, which may contain API credentials.
+        reason = getattr(exc, 'reason', exc)
+        logger.warning('Map tile %s/%s/%s download failed (%s; HTTP %s; TLS verification: %s)',
+                       z, x, y, type(reason).__name__, getattr(exc, 'code', 'n/a'),
+                       getattr(reason, 'verify_message', 'n/a'))
         return None
 
-    if not data:
+    if not data or len(data) > MAX_TILE_BYTES:
         return None
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_bytes(data)
-    tmp.replace(path)
-    return path
+    try:
+        return TILE_CACHE_BUDGET.store(path, data)
+    except OSError:
+        logger.warning('Could not commit map tile to bounded cache')
+        return None
 
 
 def _lon_to_tile_x(lon: float, z: int) -> int:
@@ -459,8 +522,8 @@ def _validate_config(body: Dict[str, Any]) -> Optional[str]:
                 grid_value = item.get("grid", "")
             else:
                 return "Watched path entries must be objects or CALL|lat|lon lines."
-            if call and not re.fullmatch(r"[A-Z0-9]{1,9}(?:-(?:[0-9]|1[0-5]))?", call.upper()):
-                return "Watched path callsigns must look like CALL or CALL-SSID."
+            if call and not re.fullmatch(r"[A-Z0-9][A-Z0-9 ._-]{0,23}", call.upper()):
+                return "Watched path targets must be a callsign or short letters/numbers label."
             if str(grid_value or "").strip() and StationTracker.maidenhead_to_lat_lon(str(grid_value)) is None:
                 return "Watched path grid squares must be valid Maidenhead locators, such as EM85 or EM85AB."
             try:
@@ -695,9 +758,31 @@ def _validate_config(body: Dict[str, Any]) -> Optional[str]:
 
     if "database" in body:
         db_cfg = body["database"]
+        for key in ("packet_retention_days", "history_retention_days"):
+            if key in db_cfg:
+                try:
+                    if not 1 <= int(db_cfg[key]) <= 3650:
+                        return "History retention must be between 1 and 3650 days."
+                except (TypeError, ValueError):
+                    return "History retention must be a whole number of days."
         dbpath = db_cfg.get("path", "")
         if dbpath and not _SAFE_PATH_RE.match(dbpath):
             return "Database path must be a simple filename (alphanumeric, dots, hyphens, underscores only)."
+
+    if isinstance(body.get("tracking"), dict):
+        t = body["tracking"]
+        for key, label, (low, high) in (
+            ("cleanup_interval", "Cleanup interval", TRACKING_CLEANUP_INTERVAL_RANGE),
+            ("max_station_age", "Max station age", TRACKING_MAX_STATION_AGE_RANGE),
+        ):
+            if key not in t:
+                continue
+            try:
+                value = int(t[key])
+            except (TypeError, ValueError):
+                return f"{label} must be a whole number of minutes."
+            if not low <= value <= high:
+                return f"{label} must be between {low // 60} and {high // 60} minutes."
 
     return None
 
@@ -740,6 +825,9 @@ def create_app(
     alert_manager: AlertManager = None,
     aprs_is: APRSISClient = None,
     weather_manager: WeatherManager = None,
+    lightning_manager: LightningManager = None,
+    space_weather_manager: SpaceWeatherManager = None,
+    psk_reporter_manager: PskReporterManager = None,
     wxnow_transmitter = None,
     status_transmitter = None,
     scheduled_transmitter = None,
@@ -749,14 +837,84 @@ def create_app(
     app_version: str = "1.0.0",
     shutdown_event: Optional[asyncio.Event] = None,
     config_path: Optional[Path] = None,
+    release_notes=None,
 ) -> FastAPI:
     """Create and configure the FastAPI application."""
 
     app = FastAPI(title="APRS PropView", version=app_version)
+    modem = None
+    if '-dev.' in app_version or tuple(int(n) for n in re.findall(r'\d+', app_version)[:2]) >= (1, 13):
+        from server.software_modem import SoftwareModem
+        modem = SoftwareModem(handler, Path(config_path or 'config.toml').with_name('modem-development.json'))
+        handler.rf_interfaces.append(modem)
+        from server.modem_routes import register_modem_routes
+        register_modem_routes(app, modem)
+        app.state.software_modem = modem
+
     mqtt_state = mqtt_state if mqtt_state is not None else {"publisher": None}
     mqtt_lock = asyncio.Lock()
     config_path = Path(config_path or "config.toml")
+    from server.header_image import register_header_image_routes
+    register_header_image_routes(app, config_path, STATIC_DIR)
     started_at = time.time()
+    operator_auth = OperatorAuth(config_path.with_name('operator-auth.json'))
+    install_access_control(app, operator_auth)
+    tile_download_slots = asyncio.Semaphore(4)
+    tile_miss_limits = PublicRequestLimits(global_capacity=96, global_rate=2)
+    tile_miss_limits.POLICIES = {**tile_miss_limits.POLICIES, 'tiles': (48, 1)}
+
+    async def fetch_tile(tile_url, z, x, y):
+        # One shared gate for ordinary browsing and operator bulk caching.
+        async with tile_download_slots:
+            worker = asyncio.create_task(asyncio.to_thread(_download_tile, tile_url, z, x, y))
+            try:
+                return await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                # A cancelled await cannot stop a running urllib worker thread.
+                # Keep its slot reserved until that worker has actually finished.
+                await worker
+                raise
+
+    @app.get('/api/whats-new')
+    async def whats_new(request: Request):
+        from server.release_notes import RELEASES
+        if release_notes:
+            return release_notes.snapshot(bool(request.state.operator_session))
+        return {'version': app_version, 'changes': RELEASES.get(app_version, []), 'should_show': False}
+
+    @app.post('/api/whats-new/acknowledge')
+    async def acknowledge_whats_new(request: Request):
+        body = await request.json()
+        if not release_notes or not release_notes.acknowledge(body.get('version')):
+            return JSONResponse({'success': False, 'message': 'Could not save release notice dismissal. Reload or try again.'}, status_code=409)
+        return {'success': True}
+
+    @app.post('/api/auth/desktop-open')
+    async def desktop_open(request: Request):
+        import hmac
+        secret = getattr(app.state, 'desktop_secret', None)
+        if not secret:
+            return JSONResponse({'message': 'Local launcher unavailable.'}, status_code=401)
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw.extend(chunk)
+            if len(raw) > 4096:
+                return JSONResponse({'message': 'Invalid local launcher request.'}, status_code=401)
+        try:
+            candidate = json.loads(raw).get('secret')
+            if not isinstance(candidate, str) or not hmac.compare_digest(candidate, secret):
+                raise ValueError()
+        except (ValueError, AttributeError, TypeError):
+            return JSONResponse({'message': 'Local launcher authorization required.'}, status_code=401)
+        asyncio.get_running_loop().call_soon(app.state.desktop_open)
+        return {'success': True}
+
+    def filter_socket_message(websocket, message):
+        if operator_auth.session(websocket.cookies.get(COOKIE, '')):
+            return message
+        return public_socket_message(message)
+
+    ws_manager.message_filter = filter_socket_message
 
     def _mqtt_snapshot() -> tuple:
         return (
@@ -837,12 +995,14 @@ def create_app(
         allow_headers=["*"],
     )
 
+    app.add_middleware(ContentSecurityPolicyMiddleware)
+
     # ── Static files ────────────────────────────────────────────────
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     @app.get("/api/health")
-    async def get_health(full: bool = Query(False)):
+    async def get_health(request: Request, full: bool = Query(False)):
         status = handler.get_status() if handler else {}
         payload = {
             "ok": True,
@@ -856,6 +1016,9 @@ def create_app(
             "aprs_is_connected": bool(status.get("aprs_is_connected")),
             "rf_interfaces": status.get("rf_interfaces", []),
         }
+        if not request.state.operator_session:
+            return {key: value for key, value in payload.items() if key in {
+                'ok', 'version', 'station', 'rf_connected', 'aprs_is_connected'}}
         if full:
             payload.update({
                 "uptime_seconds": round(time.time() - started_at),
@@ -880,18 +1043,43 @@ def create_app(
             })
         return payload
 
-    @app.get("/")
-    async def index():
+    def desktop_asset_version() -> str:
+        """Fingerprint mutable UI assets so development builds cannot reuse stale settings logic."""
+        try:
+            files = [STATIC_DIR / "index.html"]
+            for folder in (STATIC_DIR / "js", STATIC_DIR / "css"):
+                files.extend(path for path in folder.rglob("*") if path.is_file())
+            newest = max(path.stat().st_mtime_ns for path in files)
+            return f"{app_version}-{newest:x}"
+        except (OSError, ValueError):
+            return app_version
+
+    def render_desktop_index():
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         return HTMLResponse(
             html
-            .replace("__ASSET_VERSION__", app_version)
-            .replace("__APP_VERSION__", app_version)
+            .replace("__ASSET_VERSION__", desktop_asset_version())
+            .replace("__APP_VERSION__", app_version),
+            headers={"Cache-Control": "no-store, max-age=0"},
         )
+
+    @app.get("/")
+    async def index():
+        return render_desktop_index()
+
+    @app.get("/kiosk")
+    async def kiosk_page():
+        return render_desktop_index()
 
     @app.get("/mobile")
     async def mobile_page():
-        return FileResponse(str(STATIC_DIR / "mobile.html"))
+        # The page script lives in static/js/mobile.js, so the page is never
+        # cached and its script URLs change whenever those files do.
+        html = (STATIC_DIR / "mobile.html").read_text(encoding="utf-8")
+        return HTMLResponse(
+            html.replace("__ASSET_VERSION__", desktop_asset_version()),
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )
 
     @app.post("/api/mobile/verify-pin")
     async def verify_mobile_pin(request: Request):
@@ -918,7 +1106,7 @@ def create_app(
         return FileResponse(str(STATIC_DIR / "ico" / "favicon.ico"))
 
     @app.get("/api/map-tiles/{z}/{x}/{y}")
-    async def get_map_tile(z: int, x: int, y: int):
+    async def get_map_tile(z: int, x: int, y: int, request: Request):
         if z < 0 or z > 22 or x < 0 or y < 0 or x >= (1 << z) or y >= (1 << z):
             return JSONResponse(status_code=404, content={"success": False, "message": "Tile not found."})
 
@@ -926,7 +1114,22 @@ def create_app(
         tile_url = tile_cfg["url"]
         path = _tile_cache_path(tile_url, z, x, y)
         if not path.exists() or path.stat().st_size <= 0:
-            path = await asyncio.to_thread(_download_tile, tile_url, z, x, y)
+            # Cached tiles are served at any zoom; only a miss above what the
+            # source serves is refused, since fetching it costs an upstream call.
+            if z > min(22, max(1, int(tile_cfg["max_zoom"]))):
+                return JSONResponse(status_code=404, content={"success": False, "message": "Tile not found."})
+            limited = not request.state.operator_session
+            if limited:
+                peer = request.client.host if request.client else 'unknown'
+                rejected = tile_miss_limits.acquire(peer, '/api/map-tiles/miss')
+                if rejected:
+                    return JSONResponse({'message': 'Tile download limit reached.'}, status_code=rejected,
+                                        headers={'Retry-After': '5'})
+            try:
+                path = await fetch_tile(tile_url, z, x, y)
+            finally:
+                if limited:
+                    tile_miss_limits.release()
         if not path or not path.exists():
             return JSONResponse(status_code=404, content={"success": False, "message": "Tile not cached and upstream is unavailable."})
         media_type = mimetypes.guess_type(path.name)[0] or "image/png"
@@ -985,7 +1188,6 @@ def create_app(
         downloaded = 0
         cached = 0
         failed = 0
-        semaphore = asyncio.Semaphore(6)
 
         async def cache_one(coord):
             nonlocal downloaded, cached, failed
@@ -994,8 +1196,7 @@ def create_app(
             if path.exists() and path.stat().st_size > 0:
                 cached += 1
                 return
-            async with semaphore:
-                result = await asyncio.to_thread(_download_tile, tile_url, z, x, y)
+            result = await fetch_tile(tile_url, z, x, y)
             if result:
                 downloaded += 1
             else:
@@ -1014,7 +1215,12 @@ def create_app(
 
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):
-        accepted = await ws_manager.connect(websocket)
+        if not same_origin(websocket):
+            await websocket.close(code=1008)
+            return
+        accepted = await ws_manager.connect(
+            websocket, operator=bool(operator_auth.session(websocket.cookies.get(COOKIE, ''))),
+            peer=peer_key(websocket.client.host) if websocket.client else 'unknown')
         if not accepted:
             return
         try:
@@ -1061,6 +1267,16 @@ def create_app(
 
     # ── REST API ────────────────────────────────────────────────────
 
+    @app.get("/api/storage")
+    async def get_storage():
+        return {**await db.storage_status(),
+                "packet_retention_days": config.database.packet_retention_days,
+                "history_retention_days": config.database.history_retention_days}
+
+    @app.on_event("shutdown")
+    async def close_browser_senders():
+        await ws_manager.close()
+
     @app.get("/api/version")
     async def get_version():
         return {"version": app_version}
@@ -1090,40 +1306,23 @@ def create_app(
         status["installer_install_supported"] = installer_install_supported
         return status
 
-    def _download_update_installer_sync(url: str, filename: str) -> str:
-        parsed = urllib.parse.urlparse(url)
-        if parsed.scheme != "https" or parsed.netloc.lower() not in {
-            "github.com",
-            "objects.githubusercontent.com",
-            "github-releases.githubusercontent.com",
-        }:
-            raise RuntimeError("Installer download URL is not a trusted GitHub URL.")
+    from server.update_install import installer_environment, download_installer, verify_installer
+    update_install_state = {"phase": "idle", "downloaded_bytes": 0, "total_bytes": 0}
+    backend_instance = f"{os.getpid()}-{time.time_ns()}"
 
-        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", filename or "APRSPropViewSetup.exe")
-        if not safe_name.lower().endswith(".exe"):
-            safe_name = "APRSPropViewSetup.exe"
-        update_dir = Path(tempfile.gettempdir()) / "APRSPropViewUpdates"
-        update_dir.mkdir(parents=True, exist_ok=True)
-        target = update_dir / safe_name
+    @app.get("/api/update-install-status")
+    async def update_install_status():
+        return {**update_install_state, "instance": backend_instance, "version": app_version}
 
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": f"APRSPropView/{app_version}"},
-        )
-        with urllib.request.urlopen(req, timeout=120, context=_github_ssl_context()) as resp:
-            with open(target, "wb") as f:
-                shutil.copyfileobj(resp, f)
-        if target.stat().st_size < 1024 * 1024:
-            raise RuntimeError("Downloaded installer is unexpectedly small.")
-        return str(target)
-
-    def _launch_update_installer(path: str) -> None:
+    def _launch_update_installer(path: str, expected_sha256: str) -> None:
+        verify_installer(path, expected_sha256)
         installer = Path(path)
         installer_arg = str(installer).replace("'", "''")
         working_dir_arg = str(installer.parent).replace("'", "''")
         helper_script = f"""
 $installer = '{installer_arg}'
 $workingDir = '{working_dir_arg}'
+$expectedHash = '{expected_sha256}'
 $parentPid = {os.getpid()}
 Wait-Process -Id $parentPid -Timeout 90 -ErrorAction SilentlyContinue
 $deadline = (Get-Date).AddSeconds(30)
@@ -1132,12 +1331,18 @@ while ((Get-Date) -lt $deadline) {{
     if (-not $running) {{ break }}
     Start-Sleep -Milliseconds 500
 }}
-Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/PROPVIEWINAPPUPDATE=1') -WorkingDirectory $workingDir
+try {{
+    $actualHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256 -ErrorAction Stop).Hash
+    if ($actualHash -ine $expectedHash) {{ throw 'Installer integrity check failed' }}
+    Start-Process -FilePath $installer -WindowStyle Normal -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS', '/FORCECLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS', '/PROPVIEWINAPPUPDATE=1') -WorkingDirectory $workingDir -Wait
+}} finally {{
+    Remove-Item -LiteralPath $workingDir -Recurse -Force -ErrorAction SilentlyContinue
+}}
 """
         encoded_script = base64.b64encode(helper_script.encode("utf-16le")).decode("ascii")
         subprocess.Popen(
             [
-                "powershell.exe",
+                str(Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32' / 'WindowsPowerShell' / 'v1.0' / 'powershell.exe'),
                 "-NoProfile",
                 "-WindowStyle",
                 "Hidden",
@@ -1147,6 +1352,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 encoded_script,
             ],
             cwd=str(installer.parent),
+            env=installer_environment(),
             close_fds=True,
         )
 
@@ -1159,7 +1365,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
             logger.warning("Update installer helper launched, but no shutdown event is configured.")
 
     @app.post("/api/update-install")
-    async def download_and_launch_update(background_tasks: BackgroundTasks):
+    async def download_and_launch_update(background_tasks: BackgroundTasks, request: Request = None):
         if _sys.platform != "win32":
             return JSONResponse(
                 status_code=400,
@@ -1171,55 +1377,100 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 content={"success": False, "message": "Update checker is not configured."},
             )
 
-        status = await update_checker.get_status(force=True)
-        if not status.get("update_available"):
-            return JSONResponse(
-                status_code=409,
-                content={"success": False, "message": status.get("message") or "No update is available."},
-            )
-
-        installer_url = (status.get("installer_url") or "").strip()
-        installer_name = (status.get("installer_name") or "").strip()
-        if not installer_url:
-            return JSONResponse(
-                status_code=404,
-                content={
-                    "success": False,
-                    "message": "This release does not include a setup installer asset. Open GitHub releases to update manually.",
-                    "release_url": status.get("release_url"),
-                },
-            )
-
-        loop = asyncio.get_running_loop()
+        if update_install_state['phase'] in {'checking', 'downloading', 'installing'}:
+            return JSONResponse(status_code=409, content={"success": False, "message": "An update is already in progress."})
+        update_install_state.update(phase='checking', downloaded_bytes=0, total_bytes=0)
         try:
-            installer_path = await loop.run_in_executor(
-                None,
-                _download_update_installer_sync,
-                installer_url,
-                installer_name,
-            )
-        except Exception as e:
-            logger.warning("Update installer download failed: %s", e)
-            return JSONResponse(
-                status_code=502,
-                content={"success": False, "message": "Could not download the update installer."},
-            )
+            status = await update_checker.get_status(force=True)
+            if not status.get("update_available"):
+                return JSONResponse(
+                    status_code=409,
+                    content={"success": False, "message": status.get("message") or "No update is available."},
+                )
 
-        background_tasks.add_task(_launch_update_installer, installer_path)
-        background_tasks.add_task(_shutdown_after_update_helper_launch)
-        return {
-            "success": True,
-            "message": "Update installer downloaded. APRS PropView will close, then setup will launch to replace the application while keeping your settings.",
-            "installer_path": installer_path,
-        }
+            installer_url = (status.get("installer_url") or "").strip()
+            installer_name = (status.get("installer_name") or "").strip()
+            if not installer_url:
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "success": False,
+                        "message": "This release does not include a setup installer asset. Open GitHub releases to update manually.",
+                        "release_url": status.get("release_url"),
+                    },
+                )
+
+            update_install_state["phase"] = "downloading"
+            loop = asyncio.get_running_loop()
+            try:
+                installer_path = await loop.run_in_executor(
+                    None,
+                    download_installer,
+                    installer_url,
+                    installer_name,
+                    status.get('installer_sha256') or '',
+                    status.get('installer_size') or 0,
+                    update_install_state,
+                )
+            except Exception as e:
+                logger.warning("Update installer download failed: %s", e)
+                return JSONResponse(
+                    status_code=502,
+                    content={"success": False, "message": "Could not download and verify this installer. Use the official release page for manual updates."},
+                )
+
+            try:
+                _launch_update_installer(installer_path, status.get('installer_sha256') or '')
+            except Exception:
+                logger.exception("Could not start update installer helper")
+                update_install_state['phase'] = 'failed'
+                return JSONResponse(status_code=500, content={"success": False, "message": "Could not start setup. Please try again."})
+            if request is not None:
+                try:
+                    operator_auth.preserve_local_update_session(request.cookies.get(COOKIE, ''))
+                except OSError:
+                    logger.warning('Could not preserve local update session; reopen from the tray after setup.')
+            update_install_state['phase'] = 'installing'
+            background_tasks.add_task(_shutdown_after_update_helper_launch)
+            return {
+                "success": True,
+                "message": "Update installer downloaded. APRS PropView will close, then setup will launch to replace the application while keeping your settings.",
+                "installer_path": installer_path,
+                "instance": backend_instance,
+            }
+        finally:
+            if update_install_state['phase'] != 'installing':
+                update_install_state['phase'] = 'failed'
 
     @app.get("/api/status")
-    async def get_status():
-        return handler.get_status()
+    async def get_status(request: Request):
+        status = handler.get_status()
+        return status if request.state.operator_session else public_status(status)
+
+    @app.get("/api/source-health")
+    async def get_source_health(request: Request):
+        """Report source connectivity and freshness without triggering external requests."""
+        result = build_source_health(
+            config,
+            handler.get_status(),
+            tracker,
+            weather_manager=weather_manager,
+            lightning_manager=lightning_manager,
+            space_weather_manager=space_weather_manager,
+            psk_reporter_manager=psk_reporter_manager,
+            aprs_is=aprs_is,
+        )
+
+        if not request.state.operator_session:
+            for source in result.get('sources', []):
+                source['error'] = ''
+                source['detail'] = source['label']
+        return result
 
     @app.get("/api/diagnostics")
     async def get_diagnostics():
         mqtt_publisher = mqtt_state.get("publisher")
+        connection_status = handler.get_status()
         audio_files = {}
         for alert_key, attr in ALERT_AUDIO_KEYS.items():
             filename = getattr(config.alerts, attr, "") or ""
@@ -1237,6 +1488,19 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
             "version": app_version,
             "station": config.station.full_callsign,
             "websocket_connections": len(getattr(ws_manager, "active_connections", []) or []),
+            "rf": {
+                "configured": sum(1 for port in config.rf_ports if port.enabled),
+                "connected": sum(1 for item in connection_status.get("rf_interfaces", []) if item.get("connected")),
+            },
+            "aprs_is": {
+                "enabled": bool(config.aprs_is.enabled),
+                "server": config.aprs_is.server,
+                "port": config.aprs_is.port,
+                "filter_configured": bool((config.aprs_is.filter or "").strip()),
+                "passcode_configured": bool(config.aprs_is.passcode and config.aprs_is.passcode != "-1"),
+                "connected": bool(connection_status.get("aprs_is_connected")),
+                "verified": bool(connection_status.get("aprs_is_verified")),
+            },
             "mqtt": {
                 "enabled": bool(config.mqtt.enabled),
                 "broker": config.mqtt.broker,
@@ -1258,7 +1522,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 "audio_output_device_configured": bool(config.alerts.audio_output_device_id),
                 "audio_files": audio_files,
             },
-            "connections": handler.get_status(),
+            "connections": connection_status,
         }
 
     @app.post("/api/gps/location")
@@ -1313,6 +1577,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
 
     @app.get("/api/stations/rf")
     async def get_rf_stations(
+        request: Request,
         since: Optional[float] = Query(None, description="Unix timestamp filter"),
         hours: Optional[float] = Query(None, description="Hours ago filter"),
         max_distance: Optional[float] = Query(None, description="Max distance in km"),
@@ -1323,10 +1588,13 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
         elif hours:
             since_ts = time.time() - (hours * 3600)
         stations = await tracker.get_rf_stations(since=since_ts, max_distance=max_distance)
+        if not request.state.operator_session:
+            stations = [public_station(station) for station in stations]
         return {"stations": stations, "count": len(stations)}
 
     @app.get("/api/stations/is")
     async def get_is_stations(
+        request: Request,
         since: Optional[float] = Query(None),
         hours: Optional[float] = Query(None),
     ):
@@ -1336,14 +1604,19 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
         elif hours:
             since_ts = time.time() - (hours * 3600)
         stations = await tracker.get_is_stations(since=since_ts)
+        if not request.state.operator_session:
+            stations = [public_station(station) for station in stations]
         return {"stations": stations, "count": len(stations)}
 
     @app.get("/api/stations/all")
     async def get_all_stations(
+        request: Request,
         hours: Optional[float] = Query(24, description="Hours ago filter"),
     ):
         since_ts = time.time() - (hours * 3600) if hours else None
         data = await tracker.get_all_stations(since=since_ts)
+        if not request.state.operator_session:
+            data = {key: [public_station(station) for station in data[key]] for key in ('rf', 'aprs_is')}
         return {
             "rf": data["rf"],
             "aprs_is": data["aprs_is"],
@@ -1372,17 +1645,26 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
 
     @app.get("/api/packets")
     async def get_packets(
+        request: Request,
         limit: int = Query(100, ge=1, le=1000),
         source: Optional[str] = Query(None),
     ):
         packets = await db.get_recent_packets(limit=limit, source=source)
+        if not request.state.operator_session:
+            packets = [packet for packet in packets if public_packet(packet)]
         return {"packets": packets, "count": len(packets)}
 
+    @app.get('/api/heard-me')
+    async def get_heard_me():
+        data = handler.heard_me.snapshot()
+        data['aprs_is_connected'] = bool(aprs_is and aprs_is.connected)
+        return data
+
     @app.get("/api/propagation")
-    async def get_propagation():
+    async def get_propagation(request: Request):
         prop_data = await tracker.get_propagation_data()
         prop_data["watched_paths"] = await tracker.evaluate_watched_paths(allow_alerts=False)
-        return prop_data
+        return prop_data if request.state.operator_session else public_propagation(prop_data)
 
     @app.post("/api/callbook/lookup")
     async def callbook_lookup(request: Request):
@@ -1467,6 +1749,39 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
     async def delete_message_contact(callsign: str):
         deleted = await db.delete_message_contact(callsign)
         return {"success": True, "deleted": deleted}
+
+    @app.get("/api/spot/options")
+    async def aprs_spot_options():
+        from server.aprs_spot import ACTIVITY_PROFILES, LOOKUP_ACTIVITIES, HELP_TYPES
+        return {"activities": ACTIVITY_PROFILES, "lookup_activities": LOOKUP_ACTIVITIES,
+                "help_types": HELP_TYPES, "callsign": config.station.callsign.split("-")[0].upper()}
+
+    @app.post("/api/spot/preview")
+    @app.post("/api/spot/send")
+    async def aprs_spot(request: Request):
+        from server.aprs_spot import build_spot, select_spot_route
+        try:
+            spot = build_spot(await request.json(), config.station.full_callsign)
+            route = select_spot_route(handler, spot['source'])
+            spot['source'] = route or spot['source']
+            spot['can_send'] = bool(route)
+            spot['route_message'] = ('Using ' + ('RF' if route == 'rf' else 'APRS-IS')) if route else 'No transmit connection available. Connect a transmit-enabled RF interface or verified APRS-IS session.'
+            if request.url.path.endswith('/send'):
+                if not route:
+                    return JSONResponse(status_code=400, content={"success": False,
+                        "message": spot['route_message']})
+                await handler.send_message(spot['to'], spot['text'],
+                                           preferred_source=spot['source'], require_delivery=True,
+                                           sender_call=spot['callsign'])
+            return {"success": True, "spot": spot}
+        except ValueError:
+            logger.exception("APRS spot validation or delivery failed")
+            return JSONResponse(status_code=400, content={"success": False,
+                "message": "Could not process the spot. Check the form fields and connection status before retrying."})
+        except Exception:
+            logger.exception("APRS spot send failed")
+            return JSONResponse(status_code=500, content={"success": False,
+                "message": "Could not send the spot. Check Messages and connection status before retrying."})
 
     @app.post("/api/messages/send")
     async def send_message(request: Request):
@@ -1755,137 +2070,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
             logger.warning("APRS object create failed: %s", e)
             return JSONResponse(status_code=400, content={"success": False, "message": "Could not create APRS object."})
 
-    @app.get("/api/analytics/longest-paths")
-    async def get_longest_paths(
-        hours: int = Query(24, ge=1, le=168),
-        limit: int = Query(25, ge=1, le=100),
-    ):
-        if not analytics:
-            return {"paths": [], "count": 0}
-        paths = await analytics.get_longest_paths(hours=hours, limit=limit)
-        return {"paths": paths, "count": len(paths)}
-
-    @app.get("/api/analytics/heatmap")
-    async def get_heatmap(
-        hours: int = Query(24, ge=1, le=168),
-    ):
-        if not analytics:
-            return {"grid": [], "timeline": [], "hours_covered": 0}
-        return await analytics.get_propagation_heatmap(hours=hours)
-
-    @app.get("/api/analytics/reliability")
-    async def get_reliability(
-        hours: int = Query(24, ge=1, le=168),
-    ):
-        if not analytics:
-            return {"stations": [], "count": 0}
-        stations = await analytics.get_station_reliability(hours=hours)
-        return {"stations": stations, "count": len(stations)}
-
-    @app.get("/api/analytics/best-times")
-    async def get_best_times(
-        days: int = Query(7, ge=1, le=30),
-    ):
-        if not analytics:
-            return {"hours": [], "best_hours": [], "days_analyzed": 0, "total_samples": 0, "day_of_week": []}
-        return await analytics.get_best_times(days=days)
-
-    @app.get("/api/analytics/anomaly")
-    async def get_anomaly():
-        if not analytics:
-            return {"anomaly_score": 0, "anomaly_level": "normal"}
-        return await analytics.get_anomaly_status()
-
-    @app.get("/api/analytics/bearing-sectors")
-    async def get_bearing_sectors(
-        hours: int = Query(24, ge=1, le=168),
-    ):
-        if not analytics:
-            return {"sectors": [], "dominant": None}
-        return await analytics.get_bearing_sectors(hours=hours)
-
-    @app.get("/api/analytics/historical")
-    async def get_historical_comparison():
-        if not analytics:
-            return {"today": [], "yesterday": [], "week_avg": [], "avg_7d": []}
-        return await analytics.get_historical_comparison()
-
-    @app.get("/api/analytics/sporadic-e")
-    async def get_sporadic_e(hours: int = Query(6, ge=1, le=168)):
-        if not analytics:
-            return {"es_level": "none", "es_score": 0, "candidates": []}
-        return await analytics.detect_sporadic_e(hours=hours)
-
-    @app.get("/api/analytics/observed-range")
-    async def get_observed_range(
-        hours: int = Query(24, ge=1, le=168),
-    ):
-        if not analytics:
-            return {"sectors": [], "max_range_km": 0}
-        return await analytics.get_observed_range(hours=hours)
-
-    @app.get("/api/analytics/weather")
-    async def get_weather_analytics(hours: int = Query(24, ge=1, le=168)):
-        cutoff = time.time() - hours * 3600
-        samples = []
-        if weather_manager:
-            current = await weather_manager.get_current_weather()
-            if current:
-                samples.append({
-                    "timestamp": time.time(),
-                    "source": current.get("location_name") or current.get("location_code") or "Current weather",
-                    "temperature_f": current.get("temperature_f"),
-                    "humidity": current.get("humidity"),
-                    "pressure_mb": current.get("pressure_mb"),
-                    "wind_speed_mph": current.get("wind_speed_mph"),
-                    "wind_gust_mph": current.get("wind_gusts_mph"),
-                    "rain_1h_in": current.get("precipitation_in"),
-                })
-        cursor = await db.db.execute(
-            """SELECT timestamp, source, from_call, raw
-               FROM packets
-               WHERE timestamp >= ?
-                 AND packet_type = 'weather'
-               ORDER BY timestamp ASC
-               LIMIT 1000""",
-            (cutoff,),
-        )
-        rows = await cursor.fetchall()
-        for row in rows:
-            pkt = parse_packet(row["raw"], source=row["source"])
-            if not pkt.weather:
-                continue
-            samples.append({
-                "timestamp": row["timestamp"],
-                "source": row["from_call"],
-                **pkt.weather,
-            })
-        samples.sort(key=lambda item: item.get("timestamp") or 0)
-        return {"samples": samples, "count": len(samples), "hours": hours}
-
-    @app.get("/api/analytics/path-quality/{callsign}")
-    async def get_path_quality(callsign: str):
-        history = await db.get_path_history(callsign.upper())
-        return {"callsign": callsign.upper(), "history": history, "count": len(history)}
-
-    @app.get("/api/first-heard")
-    async def get_first_heard(
-        hours: int = Query(24, ge=1, le=168),
-        direct_only: bool = Query(False),
-    ):
-        log = await db.get_first_heard_log(hours=hours, direct_only=direct_only)
-        return {"log": log, "count": len(log)}
-
-    @app.get("/api/ducting")
-    async def get_ducting():
-        if not weather_manager:
-            return {"enabled": False}
-        try:
-            ducting = await weather_manager.get_ducting()
-            return ducting or {"enabled": True, "available": False}
-        except Exception as e:
-            logger.error(f"Ducting fetch error: {e}")
-            return {"enabled": True, "error": str(e)}
+    register_analytics_routes(app, db, analytics, weather_manager, config=config)
 
     @app.get("/api/export/stations")
     async def export_stations(
@@ -2061,7 +2246,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
     # ── Weather API ─────────────────────────────────────────────
 
     @app.get("/api/weather")
-    async def get_weather():
+    async def get_weather(request: Request):
         """Get current weather conditions and NWS alerts."""
         if not weather_manager:
             return {"enabled": False, "configured": False}
@@ -2076,10 +2261,10 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.weather.alert_overlay_enabled,
                 len(data.get("alerts") or []),
             )
-            return data
+            return data if request.state.operator_session else public_weather(data)
         except Exception as e:
             logger.error(f"Weather fetch error: {e}")
-            return {"enabled": config.weather.enabled, "configured": False, "error": str(e)}
+            return {"enabled": config.weather.enabled, "configured": False, "error": "Weather data unavailable."}
 
     @app.get("/api/weather/refresh")
     async def refresh_weather():
@@ -2101,6 +2286,25 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
         except Exception as e:
             logger.error(f"Weather refresh error: {e}")
             return {"enabled": config.weather.enabled, "configured": False, "error": str(e)}
+
+    @app.get("/api/lightning")
+    async def get_lightning():
+        """Return the bounded live GOES GLM lightning window."""
+        if not lightning_manager:
+            return {"enabled": False, "flashes": [], "stale": True, "last_error": "Unavailable"}
+        return lightning_manager.snapshot()
+
+    @app.get("/api/space-weather")
+    async def get_space_weather():
+        if not space_weather_manager:
+            return {"enabled": False, "stale": True, "last_error": "Unavailable"}
+        return space_weather_manager.snapshot()
+
+    @app.get("/api/external-propagation")
+    async def get_external_propagation():
+        if not psk_reporter_manager:
+            return {"enabled": False, "reports": []}
+        return psk_reporter_manager.snapshot()
 
     @app.post("/api/weather/resolve-location")
     async def resolve_weather_location(request: Request):
@@ -2213,7 +2417,9 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
         return FileResponse(path, media_type=media_type)
 
     @app.get("/api/config")
-    async def get_config():
+    async def get_config(request: Request):
+        if not request.state.operator_session:
+            return public_config(config)
         return {
             "station": {
                 "callsign": config.station.callsign,
@@ -2301,9 +2507,14 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 "visual_home_marker": config.web.visual_home_marker,
                 "visual_watched_path_flow": config.web.visual_watched_path_flow,
                 "visual_activity_moments": config.web.visual_activity_moments,
+                "visual_packet_animation": config.web.visual_packet_animation,
+                "club_display_rotation_seconds": config.web.club_display_rotation_seconds,
+                "club_display_scenes": config.web.club_display_scenes,
             },
             "database": {
                 "path": config.database.path,
+                "packet_retention_days": config.database.packet_retention_days,
+                "history_retention_days": config.database.history_retention_days,
             },
             "tracking": {
                 "max_station_age": config.tracking.max_station_age,
@@ -2330,6 +2541,13 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                     "target_antenna_height_m": item.target_antenna_height_m,
                     "my_tx_power_w": item.my_tx_power_w,
                     "my_antenna_gain_dbi": item.my_antenna_gain_dbi,
+                    "watch_weather_enabled": item.watch_weather_enabled,
+                    "watch_lightning_enabled": item.watch_lightning_enabled,
+                    "watch_alert_radius_miles": item.watch_alert_radius_miles,
+                    "watch_alert_cooldown_minutes": item.watch_alert_cooldown_minutes,
+                    "watch_discord_enabled": item.watch_discord_enabled,
+                    "watch_email_enabled": item.watch_email_enabled,
+                    "watch_sms_enabled": item.watch_sms_enabled,
                 }
                 for item in config.watched_paths
             ],
@@ -2406,6 +2624,24 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 "radar_custom_api_key": _mask_passcode(config.weather.radar_custom_api_key),
                 "radar_opacity": config.weather.radar_opacity,
                 "radar_animate": config.weather.radar_animate,
+                "satellite_imagery_enabled": config.weather.satellite_imagery_enabled,
+                "satellite_imagery_opacity": config.weather.satellite_imagery_opacity,
+                "weather_info_banner_enabled": config.weather.weather_info_banner_enabled,
+                "weather_alert_discord_enabled": config.weather.weather_alert_discord_enabled,
+                "weather_alert_email_enabled": config.weather.weather_alert_email_enabled,
+                "weather_alert_sms_enabled": config.weather.weather_alert_sms_enabled,
+                "lightning_enabled": config.weather.lightning_enabled,
+                "lightning_satellite": config.weather.lightning_satellite,
+                "lightning_history_minutes": config.weather.lightning_history_minutes,
+                "lightning_opacity": config.weather.lightning_opacity,
+                "lightning_stale_seconds": config.weather.lightning_stale_seconds,
+                "lightning_alert_enabled": config.weather.lightning_alert_enabled,
+                "lightning_alert_radius_miles": config.weather.lightning_alert_radius_miles,
+                "lightning_alert_cooldown_minutes": config.weather.lightning_alert_cooldown_minutes,
+                "lightning_info_card_enabled": config.weather.lightning_info_card_enabled,
+                "lightning_alert_discord_enabled": config.weather.lightning_alert_discord_enabled,
+                "lightning_alert_email_enabled": config.weather.lightning_alert_email_enabled,
+                "lightning_alert_sms_enabled": config.weather.lightning_alert_sms_enabled,
                 "alert_overlay_enabled": config.weather.alert_overlay_enabled,
                 "alert_overlay_range_miles": config.weather.alert_overlay_range_miles,
                 "alert_overlay_groups": config.weather.alert_overlay_groups,
@@ -2416,6 +2652,13 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 "elevated_alert_cooldown_minutes": config.weather.elevated_alert_cooldown_minutes,
                 "elevated_trigger_events": config.weather.elevated_trigger_events,
                 "weather_alert_symbol_enabled": config.weather.weather_alert_symbol_enabled,
+                "space_weather_enabled": config.weather.space_weather_enabled,
+                "space_weather_alert_enabled": config.weather.space_weather_alert_enabled,
+                "space_weather_alert_min_kp": config.weather.space_weather_alert_min_kp,
+                "space_weather_alert_cooldown_minutes": config.weather.space_weather_alert_cooldown_minutes,
+                "space_weather_alert_discord_enabled": config.weather.space_weather_alert_discord_enabled,
+                "space_weather_alert_email_enabled": config.weather.space_weather_alert_email_enabled,
+                "space_weather_alert_sms_enabled": config.weather.space_weather_alert_sms_enabled,
             },
             "wxnow": {
                 "enabled": config.wxnow.enabled,
@@ -2449,6 +2692,8 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 "my_station_full_dist_km": config.propagation.my_station_full_dist_km,
                 "regional_full_count": config.propagation.regional_full_count,
                 "regional_full_dist_km": config.propagation.regional_full_dist_km,
+                "psk_reporter_enabled": config.propagation.psk_reporter_enabled,
+                "psk_reporter_window_minutes": config.propagation.psk_reporter_window_minutes,
             },
             "status": {
                 "enabled": config.status.enabled,
@@ -2538,8 +2783,16 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 if temp_name:
                     Path(temp_name).unlink(missing_ok=True)
 
-            config_path.parent.mkdir(parents=True, exist_ok=True)
-            config_path.write_text(content, encoding="utf-8")
+            async with config_save_lock:
+                if config_path.exists():
+                    previous = config_path.read_text(encoding="utf-8")
+                    try:
+                        tomllib.loads(previous)
+                    except Exception:
+                        pass
+                    else:
+                        atomic_write(config_path.with_suffix(config_path.suffix + ".bak"), previous)
+                atomic_write(config_path, content)
             return {
                 "success": True,
                 "needRestart": True,
@@ -2561,9 +2814,18 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
     async def get_browsers():
         return {"browsers": available_browsers()}
 
+    runtime_config = config
+    config_save_lock = asyncio.Lock()
+
     @app.post("/api/config/save")
     async def save_config(request: Request):
-        """Save configuration to config.toml. Hot-reloads most settings live."""
+        async with config_save_lock:
+            return await save_config_candidate(request)
+
+    async def save_config_candidate(request: Request):
+        """Persist a validated candidate before applying runtime changes."""
+        config = deepcopy(runtime_config)
+        persisted = False
         try:
             body: Dict[str, Any] = await request.json()
 
@@ -2584,6 +2846,8 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
 
             # Snapshot APRS-IS settings before update (for change detection)
             old_aprs_is = (
+                config.station.callsign,
+                config.station.ssid,
                 config.aprs_is.enabled,
                 config.aprs_is.server,
                 config.aprs_is.port,
@@ -2600,7 +2864,6 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.station.ssid = int(s.get("ssid", config.station.ssid))
                 config.station.latitude = float(s.get("latitude", config.station.latitude))
                 config.station.longitude = float(s.get("longitude", config.station.longitude))
-                tracker.set_my_position(config.station.latitude, config.station.longitude)
                 config.station.symbol_table = s.get("symbol_table", config.station.symbol_table)
                 config.station.symbol_code = s.get("symbol_code", config.station.symbol_code)
                 config.station.phg = (s.get("phg", config.station.phg) or "").strip().upper()
@@ -2644,15 +2907,14 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
 
             # Detect APRS-IS changes and trigger reconnect
             new_aprs_is = (
+                config.station.callsign,
+                config.station.ssid,
                 config.aprs_is.enabled,
                 config.aprs_is.server,
                 config.aprs_is.port,
                 config.aprs_is.passcode,
                 config.aprs_is.filter,
             )
-            if new_aprs_is != old_aprs_is and aprs_is:
-                await aprs_is.reconnect()
-                live_applied.append("APRS-IS (reconnecting)")
 
             # Update KISS serial config
             if "kiss_serial" in body:
@@ -2777,13 +3039,13 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.web.visual_home_marker = bool(w.get("visual_home_marker", config.web.visual_home_marker))
                 config.web.visual_watched_path_flow = bool(w.get("visual_watched_path_flow", config.web.visual_watched_path_flow))
                 config.web.visual_activity_moments = bool(w.get("visual_activity_moments", config.web.visual_activity_moments))
-                if update_checker:
-                    update_checker.configure(
-                        config.web.update_check_enabled,
-                        config.web.update_check_interval_hours * 3600,
-                    )
-                    await update_checker.stop_periodic_task()
-                    update_checker.start_periodic_task()
+                packet_animation = str(w.get("visual_packet_animation", config.web.visual_packet_animation) or "basic").strip().lower()
+                config.web.visual_packet_animation = packet_animation if packet_animation in {"off", "basic", "enhanced"} else "basic"
+                config.web.club_display_rotation_seconds = max(10, min(300, int(w.get("club_display_rotation_seconds", config.web.club_display_rotation_seconds))))
+                scenes = w.get("club_display_scenes", config.web.club_display_scenes)
+                if not isinstance(scenes, list):
+                    scenes = config.web.club_display_scenes
+                config.web.club_display_scenes = [str(scene) for scene in scenes if str(scene) in CLUB_DISPLAY_SCENES] or ["map"]
                 if config.web.host != old_host or config.web.port != old_port:
                     need_restart.append("web host/port")
                 else:
@@ -2806,12 +3068,15 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.gps.gpsd_host = g.get("gpsd_host", config.gps.gpsd_host)
                 config.gps.gpsd_port = int(g.get("gpsd_port", config.gps.gpsd_port))
                 live_applied.append("GPS ingestion")
-                if gps_manager:
-                    await ws_manager.broadcast({"type": "gps_location", "data": gps_manager.get_status()})
 
             # Update database config
             if "database" in body:
                 db_cfg = body["database"]
+                for key, default in (("packet_retention_days", 7), ("history_retention_days", 30)):
+                    value = int(db_cfg.get(key, getattr(config.database, key, default)))
+                    if not 1 <= value <= 3650:
+                        raise ValueError("Retention must be between 1 and 3650 days")
+                    setattr(config.database, key, value)
                 old_database_path = config.database.path
                 config.database.path = db_cfg.get("path", config.database.path)
                 if config.database.path != old_database_path:
@@ -2880,7 +3145,7 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                             }
                     if not isinstance(item, dict):
                         continue
-                    call = (item.get("callsign", "") or "").strip().upper()
+                    call = (item.get("callsign", "") or "").strip().upper()[:24]
                     if not call:
                         continue
                     confidence = (item.get("min_confidence", "medium") or "medium").strip().lower()
@@ -2905,6 +3170,13 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                         target_antenna_height_m=watched_float(item, "target_antenna_height_m", 10.0, 0.0, 610.0),
                         my_tx_power_w=watched_float(item, "my_tx_power_w", 50.0, 0.1, 2000.0),
                         my_antenna_gain_dbi=watched_float(item, "my_antenna_gain_dbi", 0.0, -20.0, 30.0),
+                        watch_weather_enabled=bool(item.get("watch_weather_enabled", False)),
+                        watch_lightning_enabled=bool(item.get("watch_lightning_enabled", False)),
+                        watch_alert_radius_miles=watched_float(item, "watch_alert_radius_miles", 25.0, 1.0, 500.0),
+                        watch_alert_cooldown_minutes=max(1, min(1440, int(item.get("watch_alert_cooldown_minutes", 30) or 30))),
+                        watch_discord_enabled=bool(item.get("watch_discord_enabled", False)),
+                        watch_email_enabled=bool(item.get("watch_email_enabled", False)),
+                        watch_sms_enabled=bool(item.get("watch_sms_enabled", False)),
                     ))
                 config.watched_paths = parsed_paths[:50]
                 live_applied.append("watched paths")
@@ -2933,7 +3205,6 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 m = body["messaging"]
                 config.messaging.message_retention_days = max(1, int(m.get("message_retention_days", config.messaging.message_retention_days)))
                 config.messaging.receive_sibling_ssids = bool(m.get("receive_sibling_ssids", config.messaging.receive_sibling_ssids))
-                await handler.cleanup_messages()
                 live_applied.append("messaging")
 
             # Update alerts config
@@ -2971,34 +3242,6 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.alerts.sms_gateway_address = al.get("sms_gateway_address", config.alerts.sms_gateway_address)
 
                 # Sync alert_manager config at runtime
-                if alert_manager:
-                    from server.alerts import AlertConfig
-                    alert_manager.config = AlertConfig(
-                        enabled=config.alerts.enabled,
-                        anomaly_alert_enabled=config.alerts.anomaly_alert_enabled,
-                        sporadic_e_alert_enabled=config.alerts.sporadic_e_alert_enabled,
-                        my_min_stations=config.alerts.my_min_stations,
-                        my_min_distance_km=config.alerts.my_min_distance_km,
-                        regional_min_stations=config.alerts.regional_min_stations,
-                        regional_min_distance_km=config.alerts.regional_min_distance_km,
-                        cooldown_seconds=config.alerts.cooldown_seconds,
-                        quiet_start=config.alerts.quiet_start,
-                        quiet_end=config.alerts.quiet_end,
-                        msg_notify_enabled=config.alerts.msg_notify_enabled,
-                        msg_discord_enabled=config.alerts.msg_discord_enabled,
-                        msg_email_enabled=config.alerts.msg_email_enabled,
-                        msg_sms_enabled=config.alerts.msg_sms_enabled,
-                        discord_enabled=config.alerts.discord_enabled,
-                        discord_webhook_url=config.alerts.discord_webhook_url,
-                        email_enabled=config.alerts.email_enabled,
-                        email_smtp_server=config.alerts.email_smtp_server,
-                        email_smtp_port=config.alerts.email_smtp_port,
-                        email_from=config.alerts.email_from,
-                        email_to=config.alerts.email_to,
-                        email_password=config.alerts.email_password,
-                        sms_enabled=config.alerts.sms_enabled,
-                        sms_gateway_address=config.alerts.sms_gateway_address,
-                    )
                 live_applied.append("alerts")
 
             # Update weather config
@@ -3034,6 +3277,25 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                     config.weather.radar_custom_api_key = new_radar_key.strip()
                 config.weather.radar_opacity = min(1.0, max(0.1, float(wc.get("radar_opacity", config.weather.radar_opacity))))
                 config.weather.radar_animate = bool(wc.get("radar_animate", config.weather.radar_animate))
+                config.weather.satellite_imagery_enabled = bool(wc.get("satellite_imagery_enabled", config.weather.satellite_imagery_enabled))
+                config.weather.satellite_imagery_opacity = min(0.8, max(0.1, float(wc.get("satellite_imagery_opacity", config.weather.satellite_imagery_opacity))))
+                config.weather.weather_info_banner_enabled = bool(wc.get("weather_info_banner_enabled", config.weather.weather_info_banner_enabled))
+                config.weather.weather_alert_discord_enabled = bool(wc.get("weather_alert_discord_enabled", config.weather.weather_alert_discord_enabled))
+                config.weather.weather_alert_email_enabled = bool(wc.get("weather_alert_email_enabled", config.weather.weather_alert_email_enabled))
+                config.weather.weather_alert_sms_enabled = bool(wc.get("weather_alert_sms_enabled", config.weather.weather_alert_sms_enabled))
+                config.weather.lightning_enabled = bool(wc.get("lightning_enabled", config.weather.lightning_enabled))
+                lightning_satellite = str(wc.get("lightning_satellite", config.weather.lightning_satellite) or "auto").lower()
+                config.weather.lightning_satellite = lightning_satellite if lightning_satellite in {"auto", "goes18", "goes19"} else "auto"
+                config.weather.lightning_history_minutes = max(1, min(60, int(wc.get("lightning_history_minutes", config.weather.lightning_history_minutes))))
+                config.weather.lightning_opacity = max(0.1, min(1.0, float(wc.get("lightning_opacity", config.weather.lightning_opacity))))
+                config.weather.lightning_stale_seconds = max(60, min(600, int(wc.get("lightning_stale_seconds", config.weather.lightning_stale_seconds))))
+                config.weather.lightning_alert_enabled = bool(wc.get("lightning_alert_enabled", config.weather.lightning_alert_enabled))
+                config.weather.lightning_alert_radius_miles = max(1.0, min(500.0, float(wc.get("lightning_alert_radius_miles", config.weather.lightning_alert_radius_miles))))
+                config.weather.lightning_alert_cooldown_minutes = max(1, min(1440, int(wc.get("lightning_alert_cooldown_minutes", config.weather.lightning_alert_cooldown_minutes))))
+                config.weather.lightning_info_card_enabled = bool(wc.get("lightning_info_card_enabled", config.weather.lightning_info_card_enabled))
+                config.weather.lightning_alert_discord_enabled = bool(wc.get("lightning_alert_discord_enabled", config.weather.lightning_alert_discord_enabled))
+                config.weather.lightning_alert_email_enabled = bool(wc.get("lightning_alert_email_enabled", config.weather.lightning_alert_email_enabled))
+                config.weather.lightning_alert_sms_enabled = bool(wc.get("lightning_alert_sms_enabled", config.weather.lightning_alert_sms_enabled))
                 config.weather.alert_overlay_enabled = bool(wc.get("alert_overlay_enabled", config.weather.alert_overlay_enabled))
                 config.weather.alert_overlay_range_miles = max(1, int(wc.get("alert_overlay_range_miles", config.weather.alert_overlay_range_miles)))
                 groups = wc.get("alert_overlay_groups", config.weather.alert_overlay_groups)
@@ -3057,6 +3319,13 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                     "weather_alert_symbol_enabled",
                     config.weather.weather_alert_symbol_enabled,
                 ))
+                config.weather.space_weather_enabled = bool(wc.get("space_weather_enabled", config.weather.space_weather_enabled))
+                config.weather.space_weather_alert_enabled = bool(wc.get("space_weather_alert_enabled", config.weather.space_weather_alert_enabled))
+                config.weather.space_weather_alert_min_kp = max(0.0, min(9.0, float(wc.get("space_weather_alert_min_kp", config.weather.space_weather_alert_min_kp))))
+                config.weather.space_weather_alert_cooldown_minutes = max(5, min(1440, int(wc.get("space_weather_alert_cooldown_minutes", config.weather.space_weather_alert_cooldown_minutes))))
+                config.weather.space_weather_alert_discord_enabled = bool(wc.get("space_weather_alert_discord_enabled", config.weather.space_weather_alert_discord_enabled))
+                config.weather.space_weather_alert_email_enabled = bool(wc.get("space_weather_alert_email_enabled", config.weather.space_weather_alert_email_enabled))
+                config.weather.space_weather_alert_sms_enabled = bool(wc.get("space_weather_alert_sms_enabled", config.weather.space_weather_alert_sms_enabled))
                 live_applied.append("weather")
 
             if "wxnow" in body:
@@ -3081,6 +3350,8 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.propagation.my_station_full_dist_km = max(1.0, float(pc.get("my_station_full_dist_km", config.propagation.my_station_full_dist_km)))
                 config.propagation.regional_full_count = max(1, int(pc.get("regional_full_count", config.propagation.regional_full_count)))
                 config.propagation.regional_full_dist_km = max(1.0, float(pc.get("regional_full_dist_km", config.propagation.regional_full_dist_km)))
+                config.propagation.psk_reporter_enabled = bool(pc.get("psk_reporter_enabled", config.propagation.psk_reporter_enabled))
+                config.propagation.psk_reporter_window_minutes = max(5, min(360, int(pc.get("psk_reporter_window_minutes", config.propagation.psk_reporter_window_minutes))))
                 live_applied.append("propagation meters")
 
             if "status" in body:
@@ -3226,6 +3497,61 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
                 config.mqtt.watched_callsigns = normalized_watched[:40]
 
             config.save(config_path)
+            persisted = True
+            apply_config(runtime_config, config)
+            tracker.set_my_position(config.station.latitude, config.station.longitude)
+            if new_aprs_is != old_aprs_is:
+                if aprs_is:
+                    await aprs_is.reconnect()
+                    live_applied.append(
+                        "APRS-IS (reconnecting)" if config.aprs_is.enabled else "APRS-IS (disconnected)"
+                    )
+                elif config.aprs_is.enabled:
+                    # The client is only built at startup when APRS-IS is enabled.
+                    need_restart.append("APRS-IS")
+            if "web" in body:
+                if update_checker:
+                    update_checker.configure(
+                        config.web.update_check_enabled,
+                        config.web.update_check_interval_hours * 3600,
+                    )
+                    await update_checker.stop_periodic_task()
+                    update_checker.start_periodic_task()
+            if "gps" in body:
+                if gps_manager:
+                    await ws_manager.broadcast({"type": "gps_location", "data": gps_manager.get_status()})
+            if "messaging" in body:
+                await handler.cleanup_messages()
+            if "alerts" in body:
+                if alert_manager:
+                    from server.alerts import AlertConfig
+                    alert_manager.config = AlertConfig(
+                        enabled=config.alerts.enabled,
+                        anomaly_alert_enabled=config.alerts.anomaly_alert_enabled,
+                        sporadic_e_alert_enabled=config.alerts.sporadic_e_alert_enabled,
+                        my_min_stations=config.alerts.my_min_stations,
+                        my_min_distance_km=config.alerts.my_min_distance_km,
+                        regional_min_stations=config.alerts.regional_min_stations,
+                        regional_min_distance_km=config.alerts.regional_min_distance_km,
+                        cooldown_seconds=config.alerts.cooldown_seconds,
+                        quiet_start=config.alerts.quiet_start,
+                        quiet_end=config.alerts.quiet_end,
+                        msg_notify_enabled=config.alerts.msg_notify_enabled,
+                        msg_discord_enabled=config.alerts.msg_discord_enabled,
+                        msg_email_enabled=config.alerts.msg_email_enabled,
+                        msg_sms_enabled=config.alerts.msg_sms_enabled,
+                        discord_enabled=config.alerts.discord_enabled,
+                        discord_webhook_url=config.alerts.discord_webhook_url,
+                        email_enabled=config.alerts.email_enabled,
+                        email_smtp_server=config.alerts.email_smtp_server,
+                        email_smtp_port=config.alerts.email_smtp_port,
+                        email_from=config.alerts.email_from,
+                        email_to=config.alerts.email_to,
+                        email_password=config.alerts.email_password,
+                        sms_enabled=config.alerts.sms_enabled,
+                        sms_gateway_address=config.alerts.sms_gateway_address,
+                    )
+
             if mqtt_save_requested:
                 if _mqtt_snapshot() != old_mqtt or (config.mqtt.enabled and not mqtt_state.get("publisher")):
                     live_applied.append(await _apply_mqtt_runtime())
@@ -3273,6 +3599,11 @@ Start-Process -FilePath $installer -ArgumentList @('/SP-', '/CLOSEAPPLICATIONS',
             }
 
         except Exception as e:
+            if persisted:
+                logger.exception("Settings saved, but a runtime service could not apply them")
+                return {"success": True, "message": "Settings saved. A runtime service could not apply them; restart the application.",
+                        "needRestart": True, "applicationRestartRequired": True,
+                        "applicationRestartReasons": ["Runtime apply failed"], "browserRefreshRequired": False}
             logger.error(f"Failed to save config: {e}")
             return JSONResponse(
                 status_code=500,

@@ -50,6 +50,22 @@ def check_pyinstaller():
 
 def check_runtime_dependencies():
     """Ensure optional runtime modules that PyInstaller must bundle are installed."""
+    from importlib.metadata import version, PackageNotFoundError
+    from packaging.requirements import Requirement
+    for line in (PROJECT_ROOT / 'requirements.txt').read_text().splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        requirement = Requirement(line)
+        if requirement.marker and not requirement.marker.evaluate():
+            continue
+        try:
+            installed = version(requirement.name)
+        except PackageNotFoundError:
+            installed = None
+        if installed is None or installed not in requirement.specifier:
+            raise RuntimeError(f'{requirement.name} does not meet release requirements. '
+                               'Install requirements.txt in a clean virtual environment before building.')
+    subprocess.check_call([sys.executable, '-m', 'pip', 'check'])
     try:
         import paho.mqtt.client  # noqa: F401
         print("  paho-mqtt found.")
@@ -57,6 +73,13 @@ def check_runtime_dependencies():
         print("  paho-mqtt not found. Installing...")
         subprocess.check_call([sys.executable, "-m", "pip", "install", "paho-mqtt>=1.6.1"])
         print("  paho-mqtt installed.")
+    try:
+        import netCDF4  # noqa: F401
+        print("  netCDF4 found.")
+    except ImportError:
+        print("  netCDF4 not found. Installing...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "netCDF4>=1.7.0,<2.0"])
+        print("  netCDF4 installed.")
 
 
 def _rebuild_ico_png(ico_path):
@@ -201,18 +224,20 @@ def build():
     version = read_app_version()
     check_pyinstaller()
     check_runtime_dependencies()
+    subprocess.check_call([sys.executable, str(PROJECT_ROOT / 'native/build_modem.py')])
 
-    # Clean previous builds
-    for d in ["build", "dist"]:
-        p = PROJECT_ROOT / d
-        if p.exists():
-            shutil.rmtree(p)
-            print(f"  Cleaned {d}/")
+    # PyInstaller --clean clears its cache. Preserve dist: it may contain
+    # local configurations, databases, and installers kept for rollback.
 
     # Build args
     args = [
         sys.executable, "-m", "PyInstaller",
         "--name", "APRSPropView",
+        "--add-binary", f"{PROJECT_ROOT / 'native/bin/propview_modem.dll'}{os.pathsep}native/bin",
+        "--add-data", f"{PROJECT_ROOT / 'docs/MODEM_THIRD_PARTY_NOTICES.txt'}{os.pathsep}.",
+        "--additional-hooks-dir", str(PROJECT_ROOT / "native/hooks"),
+        "--hidden-import", "_sounddevice",
+
         "--noconfirm",
         "--clean",
         # Keep generated machine-specific .spec files out of the source tree.
@@ -250,6 +275,9 @@ def build():
         "--hidden-import", "pystray",
         "--hidden-import", "pystray._win32",
         "--hidden-import", "certifi",
+        "--hidden-import", "tkinter",
+        "--hidden-import", "tkinter.ttk",
+        "--hidden-import", "netCDF4",
         "--collect-data", "certifi",
         # Collect all submodules
         "--collect-submodules", "uvicorn",
@@ -297,7 +325,7 @@ def build():
                 print(f"  Copied config.toml.example to dist/")
 
             print(f"\n  To run: dist\\APRSPropView.exe")
-            print(f"  On first run, config.toml is created next to the exe and the app starts immediately.\n")
+            print(f"  Dashboard: http://localhost:14501/ — mobile: http://localhost:14501/mobile\n")
         else:
             print(f"\n  Warning: Build completed but exe not found at expected path.")
     else:

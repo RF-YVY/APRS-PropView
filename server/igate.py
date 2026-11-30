@@ -10,12 +10,19 @@ from server.config import Config
 logger = logging.getLogger("propview.igate")
 
 
+def _first_line(text: str) -> str:
+    """Return text up to, not including, the first CR or LF."""
+    for i, ch in enumerate(text):
+        if ch == "\r" or ch == "\n":
+            return text[:i]
+    return text
+
+
 class IGate:
     """APRS Internet Gateway (IGate) logic."""
 
     def __init__(self, config: Config):
         self.config = config
-        self.my_call = config.station.full_callsign
 
         self._gated_is_to_rf: OrderedDict[str, float] = OrderedDict()
         self._gate_dedupe_seconds = 30
@@ -29,14 +36,23 @@ class IGate:
             f"is_to_rf={config.igate.is_to_rf}"
         )
 
+    @property
+    def my_call(self):
+        # Station identity can change while this controller remains available.
+        return self.config.station.full_callsign
+
     def note_rf_station(self, callsign: str):
         """Record that a station was heard on RF (for IS→RF routing)."""
+        if not self.config.igate.enabled:
+            return
         normalized = (callsign or "").strip().upper()
         if normalized:
             self._rf_stations[normalized] = time.time()
 
     def note_is_station(self, callsign: str):
         """Record that a station was heard via APRS-IS."""
+        if not self.config.igate.enabled:
+            return
         normalized = (callsign or "").strip().upper()
         if normalized:
             self._is_stations[normalized] = time.time()
@@ -51,12 +67,17 @@ class IGate:
         Determine if an RF packet should be gated to APRS-IS.
         Returns the packet string to send to APRS-IS, or None.
         """
-        if not self.config.igate.rf_to_is:
+        if not self.config.igate.enabled or not self.config.igate.rf_to_is:
             return None
 
         # Don't gate our own packets
         if from_call.upper() == self.my_call.upper():
             return None
+
+        # APRS-IS is line based. Send only the first line, up to the first CR
+        # or LF, so a CR/LF inside the RF payload cannot become a second
+        # packet under this IGate's login. Nothing else in the data is changed.
+        raw_packet = _first_line(raw_packet)
 
         header, sep, info = raw_packet.partition(":")
         if not sep:
@@ -103,7 +124,7 @@ class IGate:
         Determine if an APRS-IS packet should be gated to RF.
         Returns the info field to transmit, or None.
         """
-        if not self.config.igate.is_to_rf:
+        if not self.config.igate.enabled or not self.config.igate.is_to_rf:
             return None
 
         # Only gate messages addressed to stations heard on RF
