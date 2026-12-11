@@ -1,5 +1,23 @@
 # APRS PropView changelog
 
+## v1.15.0 — Propagation Replay and band-opening details
+
+Released December 11, 2026.
+
+- Replay a band-opening alert or a selected time range with a synchronized RF map and propagation graph. Station symbols pulse and neon paths follow direct RF and known digipeater hops.
+- Export a lightweight, silent replay video with the application name, station callsign, and timestamp.
+- See active band openings on the live map. Open the same centered detail window from the map card, either propagation meter, or a live or saved alert.
+- Keep RF and APRS-IS station observations independent. Source badges show when both feeds have seen a station, and each observation retains its own position and expiry.
+- Monitor PropView Modem input level, reception state, clipping, and decoded packets from RF Ports. Updated modem naming and reception, transmit, and IGate setup guidance.
+- Keep newly recorded opening alerts across restarts within the configured history retention period.
+
+## v1.14.6 — HTTPS map tile downloads
+
+Released November 19, 2026.
+
+- Use bundled CA certificates alongside system trust for HTTPS map tile requests and log download failures.
+- Run Docker release checks on the tested Ubuntu runner.
+
 ## v1.14.5 — reliability and security hardening
 
 Released: November 4, 2026.
@@ -12,7 +30,7 @@ Thanks to @denmojo for the fixes and documentation contributed in PRs #31–#38.
 - Improved unattended operation by ignoring unknown configuration keys, retrying failed NWS zone lookups and bounding station cleanup settings.
 - Hardened per-address login throttling and public WebSocket allocation, and restricted tile-proxy zoom to the selected source.
 - Added a Content-Security-Policy that forbids inline scripts, with external desktop/mobile theme and application scripts.
-- Fixed the external TNC status counting an unused built-in modem as a disconnected port.
+- Fixed the external TNC status counting an unused PropView Modem as a disconnected port.
 - Fixed callsign lookups for names matching JavaScript prototype properties, and closed Connection Diagnostics when opening Settings.
 - Updated deployment guidance for trusted proxies, CSP, public limits and configuration ranges. Rebuilt platform packages as version 1.14.5.
 
@@ -38,7 +56,7 @@ Released: October 28, 2026.
 - Fixed desktop/mobile uptime for public viewers: uptime follows the server application session across browser reloads and reconnects, and resets only when the server restarts.
 - Removed ambiguous backtracking from APRS spot reference validation while preserving supported reference formats.
 - Replaced raw exception responses in modem routes, APRS spot handling and header-image uploads with fixed user-facing messages; relevant diagnostics remain in server logs.
-- Updated the user guide, bundled Help and platform documentation. Retained the existing experimental modem and hardware-testing limitations.
+- Updated the user guide, bundled Help and platform documentation. Retained the existing PropView Modem and hardware-testing limitations.
 
 
 ## v1.14.2
@@ -52,8 +70,8 @@ Released: October 27, 2026.
 
 Released: October 24, 2026.
 
-- [FIX] Removed the duplicate APRS-IS → RF checkbox from the built-in modem. Settings → Radio & TNC → IGate is the single place to enable or disable gating.
-- [FIX] Built-in modem routing now follows the IGate controls and its general RF transmit enable. Old modem-specific gating flags no longer block or override the IGate setting.
+- [FIX] Removed the duplicate APRS-IS → RF checkbox from the PropView Modem. Settings → Radio & TNC → IGate is the single place to enable or disable gating.
+- [FIX] PropView Modem routing now follows the IGate controls and its general RF transmit enable. Old modem-specific gating flags no longer block or override the IGate setting.
 - [FIX] IGate master and direction changes apply live, including when IGate was disabled at startup. Both gating directions stop when the IGate master switch is off.
 - [FIX] Updated setup guidance and documentation to match the single control. New installations still default APRS-IS → RF to off; saved IGate choices are retained.
 - [FIX] Corrected the About release date and current documentation; About now receives its date from release metadata when documentation is generated.
@@ -63,10 +81,10 @@ Released: October 24, 2026.
 
 - [NEW] Integrated the enhanced Bell 202 receiver proven in Dev modem: 132 parallel timing and tone-decision lanes, varied filter windows, tone offsets and pre/de-emphasis hypotheses, and adaptive clock tracking.
 - [NEW] Production runs one native receiver, with bounded queues and frame buffers. The legacy comparison engine and experimental bit-repair search are not included. A repeatable processing benchmark is available for Windows, Linux/ARM64 and macOS; physical Raspberry Pi/audio performance still requires hardware validation.
-- [NEW] Built-in modem APRS-IS → RF gating is now an explicit opt-in, off by default. Modem TX and IGate IS→RF must also be enabled, and existing message routing and duplicate checks still apply.
+- [NEW] PropView Modem APRS-IS → RF gating is now an explicit opt-in, off by default. Modem TX and IGate IS→RF must also be enabled, and existing message routing and duplicate checks still apply.
 - [FIX] Removed the offline Test with a WAV recording section from the production modem window. Internal offline regression tests and packaged self-tests remain available to developers.
 - [FIX] Enable RF transmission and Wait for clear channel are larger, adjacent controls in a highlighted panel; transmit setup starts expanded and stacks on small screens. Existing TX opt-in, clear-channel default and saved settings are preserved.
-- [FIX] Setup guidance recognizes built-in modem reception, beaconing, digipeating and permitted gated-transmit routes without requiring a duplicate Serial/TCP RF port.
+- [FIX] Setup guidance recognizes PropView Modem reception, beaconing, digipeating and permitted gated-transmit routes without requiring a duplicate Serial/TCP RF port.
 - [FIX] Desktop and mobile uptime roll over to DD:HH:MM:SS at 24 hours, retaining HH:MM:SS below one day.
 - [FIX] Added the visible word Login beside the map-toolbar lock icon.
 - [FIX] Updated release notices, help, native version metadata and platform release packaging for v1.14.0.
@@ -80,15 +98,15 @@ Released October 23, 2026.
 - Fixed the View, Stations, Layers and Appearance dropdown indicators. CSS chevrons now use encoding-independent character escapes.
 - Repaired both single and repeated UTF-8/Windows-code-page conversion errors while preserving intended symbols and emoji.
 - Made text-file encoding explicit in maintenance/configuration code, added UTF-8 editor defaults, and added regression checks for invalid UTF-8 and common corruption patterns.
-- Regenerated bundled documentation from the corrected Markdown sources and rebuilt platform packages. The experimental-modem disclaimer and the full changes since v1.11.1 remain included.
+- Regenerated bundled documentation from the corrected Markdown sources and rebuilt platform packages. The modem setup guidance and the full changes since v1.11.1 remain included.
 
 ## v1.13.0 — changes since v1.11.1
 
 Released October 23, 2026. This release consolidates the unpublished v1.12.0 work and the v1.13.0 development series into one public release.
 
-### Experimental built-in soundcard modem
+### PropView Modem
 
-**The built-in modem is experimental. Further radio and hardware testing is needed on Linux, Raspberry Pi and macOS. Reception, transmission and PTT behavior may vary by platform and audio interface.** Software tests are not a substitute for validating your radio setup.
+**Further radio and hardware testing is needed on Linux, Raspberry Pi and macOS. Reception, transmission and PTT behavior may vary by platform and audio interface.** Software tests are not a substitute for validating your radio setup.
 
 - Added an original native 1200-baud Bell 202/AFSK modem with AX.25 framing, FCS checking, HDLC bit stuffing and NRZI encoding/decoding. External KISS serial, KISS TCP and AGWPE connections remain available.
 - Added soundcard reception with selectable radio audio input and mono/left or right stereo channel. Four decoder lanes attempt reception with different thresholds.
@@ -99,8 +117,8 @@ Released October 23, 2026. This release consolidates the unpublished v1.12.0 wor
 - Added Stop TX, bounded audio/PTT operation, a ten-second keying watchdog, frame validation and error reporting for audio underruns and unavailable interfaces.
 - Added **Wait for clear channel**, enabled by default. Its checkbox sits beside its label, changes apply immediately, the selected mode is visible, and the choice survives restarts. Carrier detection requires sustained tone evidence to reduce busy indications from short noise peaks.
 - Saved RX and enabled TX settings restore at launch, matching audio interfaces by name and host API. Stop RX disables reception auto-start; Stop TX disables TX auto-start. Transmission is initially disabled until configured and enabled.
-- Integrated the modem into RF connection status, source health, manual transmission readiness, configured beacons, messages, OTA spots and digipeating without requiring a duplicate external RF port. APRS-IS-to-RF gating remains disabled on the built-in modem interface.
-- Moved modem setup into **Settings → Radio & TNC → RF Ports**. Added an experimental-platform notice directly in the modem window.
+- Integrated the modem into RF connection status, source health, manual transmission readiness, configured beacons, messages, OTA spots and digipeating without requiring a duplicate external RF port. APRS-IS-to-RF gating remains disabled on the PropView Modem interface.
+- Moved modem setup into **Settings → Radio & TNC → RF Ports**. Added a platform setup notice directly in the modem window.
 
 ### Remote access, web server and mobile dashboard
 
@@ -136,7 +154,7 @@ Released October 23, 2026. This release consolidates the unpublished v1.12.0 wor
 - Digipeater callsign, aliases and duplicate-window changes now apply live rather than retaining startup values.
 - Retained explicit alias matching and duplicate suppression. A request for WIDE2-2 requires that alias to be configured; the default WIDE1-1/WIDE2-1 aliases do not automatically authorize every WIDEn-N request.
 - A connected receiver with no decoded packet this session is shown as listening. Stale data uses a yellow indicator and label; red indicates offline/error conditions. The combined health indicator follows the same distinction.
-- Improved RF readiness/status integration for the built-in modem and preserved receive-only port restrictions.
+- Improved RF readiness/status integration for the PropView Modem and preserved receive-only port restrictions.
 
 ### Map, settings and appearance
 

@@ -43,7 +43,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('v1.14.5', html)
         self.assertNotIn('v1.14.4', html)
         modem = (root / 'static/js/software-modem.js').read_text(encoding='utf-8')
-        self.assertIn('Experimental modem:', modem)
+        self.assertNotIn('Experimental modem:', modem)
+        self.assertIn('settings-modem-level', modem)
         self.assertIn('placeholder="W1AW"', (root / 'static/js/aprs-spot.js').read_text())
         self.assertNotIn('>K5YVY</text>', (root / 'static/index.html').read_text(encoding='utf-8'))
 

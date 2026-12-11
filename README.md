@@ -36,6 +36,7 @@ https://aprs-propview.k5yvy.chatgpt.site/
 | --- | --- |
 | **Live station map** | Separate direct RF, relayed RF, and APRS-IS; inspect directional paths, Maidenhead grids, range rings, and packet-flow animation. |
 | **Propagation intelligence** | Compare My Station and Regional meters, confidence and event phases; explore longest paths, coverage, heatmaps, and watched-path alerts. |
+| **Propagation Replay** | Open a band-opening alert or choose a time range, scrub a synchronized RF map and graph, and export a short video. |
 | **RF and internet operation** | Use multiple KISS/AGWPE ports, receive-only TNC2 feeds, WIDEn-N digipeating, and bidirectional IGating. |
 | **Messaging and station tools** | Send APRS messages and OTA activity spots; configure beacons, bulletins, objects, GPS, and smart beaconing. |
 | **Weather awareness** | View current conditions, APRS weather mesh, radar, NWS alerts, GOES lightning, and space-weather context. |
@@ -45,7 +46,7 @@ https://aprs-propview.k5yvy.chatgpt.site/
 
 <img width="1907" height="912" alt="image" src="https://github.com/user-attachments/assets/3dbfab6f-0a0f-4bfd-8444-f4b8964df76f" />
 
-**Experimental built-in modem:** 1200-baud Bell 202 AFSK reception and transmission through a soundcard, with audio diagnostics and serial/VOX PTT options. Further testing is needed on Linux, Raspberry Pi, and macOS; performance varies by platform and audio interface. See the [modem guide](docs/DEVELOPMENT_MODEM.md) and [platform compatibility notes](docs/PLATFORM_COMPATIBILITY.md).
+**PropView Modem:** 1200-baud Bell 202 AFSK reception and transmission through a soundcard, with audio diagnostics and serial/VOX PTT options. Further testing is needed on Linux, Raspberry Pi, and macOS; performance varies by platform and audio interface. See the [modem guide](docs/DEVELOPMENT_MODEM.md) and [platform compatibility notes](docs/PLATFORM_COMPATIBILITY.md).
 
 **Reading propagation evidence:** APRS-IS traffic and packet animation do not establish reception by your radio. My Station uses direct RF; Regional includes relayed RF. Optional PSK Reporter context stays separate from APRS RF scoring. Sporadic-E results are unconfirmed hypotheses.
 
@@ -69,7 +70,7 @@ Expand a category for the complete feature inventory.
 - **Unified Source Health** — Header panel reports LIVE, DELAYED, STALE, WAITING, OFFLINE, or configured state for RF, APRS-IS, weather, alerts, GOES GLM, radar, and satellite imagery
 - **Configurable Path Lines** — Directional station-to-station lines support distance or custom coloring, weight, opacity, solid/dashed/dotted patterns, and offset arrows for bidirectional paths
 - **Digipeater-Routed Lines** — RF stations heard through known digipeaters draw TX-to-digi-to-RX paths instead of misleading direct-heard lines
-- **Moving Station Cleanup** — If APRS-IS later reports the same moving callsign at a newer different position, the stale RF marker and path line are removed from the map
+- **Independent RF and APRS-IS observations** — Each source retains its own station position, last-heard time, and expiry. Source badges identify stations reported by both feeds.
 - **Callsign Labels** — Toggle persistent callsign labels above each station icon on the map
 - **Map Callsign Search** — Expandable/collapsible map search box with Enter-to-jump and Esc-to-collapse keyboard handling
 - **Auto-Fit Zoom** — Automatically zoom the map to fit all visible stations; zooms back in as stations expire; overridden by manual pan/zoom
@@ -296,7 +297,7 @@ Open **http://localhost:14501/**. Compose stores persistent data in `./data`, mo
 ## First-run setup
 
 1. **Identify your station.** Enter callsign/SSID, position, and symbol in Settings; use the map to select your location if needed.
-2. **Choose receive sources.** Under **Radio & TNC**, configure RF ports, the experimental modem, APRS-IS, or a combination. Operating-mode presets stage settings for review before saving.
+2. **Choose receive sources.** Under **Radio & TNC**, configure RF ports, the PropView Modem, APRS-IS, or a combination. Operating-mode presets stage settings for review before saving.
 3. **Verify connectivity.** Inspect the RF/APRS-IS indicators, packet list, and Data source health. A connected browser does not confirm an RF connection.
 4. **Review transmit settings.** Check beacon routes, paths, intervals, digipeater, IGate, scheduled packets, and modem TX before enabling them. APRS-IS → RF is off by default; receive-only ports cannot transmit.
 5. **Save and check operation.** Resolve readiness/validation messages and follow any restart guidance. Export a configuration backup.
@@ -432,7 +433,7 @@ Tracking settings control raw packet retention (default 7 days) and detailed his
 | [Docker](docs/docker.md) | Containers, persistent storage, and app registries. |
 | [Cross-platform setup](docs/CROSS_PLATFORM_SETUP.md) | Dependencies, native builds, headless deployments, and macOS packaging. |
 | [Platform compatibility](docs/PLATFORM_COMPATIBILITY.md) | Supported targets, validation status, and limitations. |
-| [Built-in modem](docs/DEVELOPMENT_MODEM.md) | Audio, PTT, diagnostics, and experimental operation. |
+| [PropView Modem](docs/DEVELOPMENT_MODEM.md) | Audio, PTT, diagnostics, and operation. |
 | [Public hosting](docs/PUBLIC_HOSTING.md) | Operator login, password recovery, and reverse proxies. |
 | [Node-RED](deploy/node-red/README.md) | Automation integration. |
 | [Example configuration](config.toml.example) | Available configuration sections and defaults. |

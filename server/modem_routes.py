@@ -78,7 +78,7 @@ def register_modem_routes(app, modem):
             frame=AX25Frame.from_aprs_string(f'{call}>APPRPV:>PropView development modem TX test')
             await modem.send(frame.encode())
             modem.handler.stats['rf_tx']+=1
-            await modem.handler._record_tx_packet(frame.to_aprs_string(),'Built-in modem TX')
+            await modem.handler._record_tx_packet(frame.to_aprs_string(),'PropView Modem TX')
             return {'success':True,'message':'Test packet transmitted. Check reception on another station.'}
         except Exception:
             logger.exception('Modem test transmission failed')

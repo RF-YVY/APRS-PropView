@@ -344,6 +344,71 @@ html.visual-condition-backdrop .prop-gauge.ambient-excellent {
 .prop-event-timeline span.confirmed,
 .prop-event-timeline span.peak { border-color: rgba(63,185,80,.45); }
 .prop-event-card > p { margin: 10px 0 0; color: var(--text-muted); font-size: 10px; }
+
+#map-opening-card {
+    position: absolute;
+    right: 12px;
+    bottom: 24px;
+    z-index: 700;
+    max-width: calc(100% - 100px);
+    padding: 8px 11px;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent-green);
+    border-radius: 8px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    text-align: left;
+    cursor: pointer;
+    box-shadow: 0 4px 16px var(--shadow-color);
+}
+
+#map-opening-card > span {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+}
+
+#map-opening-card small,
+#map-opening-phase {
+    color: var(--text-secondary);
+}
+
+#map-opening-card[data-phase="developing"] { border-left-color: var(--accent-orange); }
+#map-opening-card[data-phase="peak"] { border-left-color: #39d5ff; }
+#map-opening-card[data-phase="fading"] { border-left-color: #bc8cff; }
+
+.prop-gauge[role="button"] { cursor: pointer; }
+#map-opening-card:focus-visible,
+.prop-gauge[role="button"]:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
+
+#opening-details {
+    width: min(570px, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    margin: auto;
+    padding: 1rem;
+    color: var(--text-primary);
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+#opening-details::backdrop { background: rgb(0 0 0 / 68%); }
+#opening-details header,
+#opening-details footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#opening-details select { font: inherit; }
+#opening-details p { margin: .75rem 0; }
+#opening-details dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    gap: .75rem;
+}
+#opening-details dt { color: var(--text-secondary); font-size: .82rem; }
+#opening-details dd { margin: 0; font-weight: 650; }
+#opening-details [data-opening-evidence],
+#opening-details [data-opening-message] { white-space: pre-line; }
+#opening-details [data-opening-evidence] { color: var(--text-secondary); }
+.help-body img { max-width: 100%; height: auto; border-radius: 8px; }
 @media (max-width: 700px) { .prop-event-summary { grid-template-columns: repeat(2, 1fr); } }
 
 .local-scope-label {

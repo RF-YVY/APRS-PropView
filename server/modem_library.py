@@ -14,7 +14,7 @@ def library_name(platform=None):
         return 'libpropview_modem.dylib'
     if platform.startswith('linux'):
         return 'libpropview_modem.so'
-    raise RuntimeError(f'Built-in modem is not supported on {platform}.')
+    raise RuntimeError(f'PropView Modem is not supported on {platform}.')
 
 
 def load_modem_library():

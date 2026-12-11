@@ -6,7 +6,7 @@
         if(!button)return;
         const dialog=document.createElement('dialog');dialog.id='software-modem-dialog';
         dialog.setAttribute('aria-labelledby','modem-title');
-        dialog.innerHTML=`<h2 id="modem-title">Built-in Modem <small>ENHANCED RECEIVER</small></h2>
+        dialog.innerHTML=`<h2 id="modem-title">PropView Modem <small>ENHANCED RECEIVER</small></h2>
             <p>PropView 1200-baud AFSK receiver. Saved reception and enabled transmission start automatically with the application. Configure the radio interface below.</p>
             <div class="modem-grid"><label>Radio audio input<select id="modem-device"></select></label>
             <label>Audio channel<select id="modem-channel"><option value="0">Left / mono</option><option value="1">Right (stereo input)</option></select></label></div>
@@ -54,12 +54,27 @@
                 <p id="modem-tx-state" role="status" aria-live="polite">Transmission disabled.</p>
             </details>
 
-            <p class="modem-note">Experimental reception: compare real radio recordings with your existing TNC. CPU and weak-signal performance have not yet been qualified.</p>
-            <p class="modem-note">Experimental modem: further testing is needed on Linux, Raspberry Pi and macOS. Performance may vary by platform and audio interface.</p>
+            <p class="modem-note">Reception setup: verify the selected audio input and check the level meter before monitoring packets.</p>
+            <p class="modem-note">Modem setup: further testing is needed on Linux, Raspberry Pi and macOS. Performance may vary by platform and audio interface.</p>
             <div class="modem-actions"><button id="modem-close" type="button">Close</button></div>`;
         document.body.append(dialog);
         const $=id=>dialog.querySelector('#'+id);
         let poll=null,busy=false,lastStatus=null,txNotice='',txRequestPending=false;
+        const settingsMeter=document.getElementById('settings-modem-level');
+        const settingsLevelText=document.getElementById('settings-modem-level-text');
+        document.addEventListener('pvmodemstatus', event => {
+            const data=event.detail;
+            const running=!!(data?.running && data?.connected);
+            const rms=Number(data?.metrics?.rms) || 0;
+            const level=running && rms>0 ? Math.min(0,Math.max(-70,20*Math.log10(rms))) : -70;
+            if(settingsMeter)settingsMeter.value=level;
+            if(settingsLevelText)settingsLevelText.textContent=!data ? 'Modem status unavailable'
+                : data.last_error ? data.last_error
+                : data.transmit?.active ? 'Transmitting; receiver decoding paused'
+                : running ? `Receiving audio | ${level.toFixed(1)} dBFS RMS | Decoded: ${data.metrics?.decoded_frames || 0}${data.metrics?.peak>=.99 ? ' | CLIPPING - lower input level' : ''}`
+                : 'Stopped - no audio running';
+        });
+
         async function api(path,body) {
             const response=await fetch('/api/modem/'+path,body === undefined ? {} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
             const data=await response.json();if(!response.ok)throw new Error(data.message || 'Modem request failed.');return data;
@@ -95,20 +110,24 @@
             if(!data.devices.length)$('modem-state').textContent='No audio input devices found. Connect your USB audio interface and refresh.';
         }
         async function status() {
-            try{render(await api('status'));}catch(error){$('modem-state').textContent=error.message;clearInterval(poll);}
+            try{render(await api('status'));}catch(error){$('modem-state').textContent=error.message;document.dispatchEvent(new CustomEvent('pvmodemstatus', {detail:null}));clearInterval(poll);}
         }
         // Keep setup guidance current even when the modem dialog has never been opened.
+        let setupStatusPending=false,lastSetupPoll=0;
         async function updateSetupStatus() {
             if (!window.pvOperator?.authenticated || dialog.open || document.hidden) return;
+            const visible=!!settingsMeter?.getClientRects().length;
+            if(setupStatusPending || (!visible && Date.now()-lastSetupPoll<5000))return;
+            setupStatusPending=true;lastSetupPoll=Date.now();
             try {
                 const data = await api('status');
                 document.dispatchEvent(new CustomEvent('pvmodemstatus', {detail:data}));
             } catch (_) {
                 document.dispatchEvent(new CustomEvent('pvmodemstatus', {detail:null}));
-            }
+            } finally { setupStatusPending=false; }
         }
         window.pvOperator.ready.then(updateSetupStatus);
-        setInterval(updateSetupStatus, 5000);
+        setInterval(updateSetupStatus, 1000);
         button.onclick=async()=>{
             await window.pvOperator.ready;
             if(!window.pvOperator.authenticated)return window.pvOperator.openLogin();

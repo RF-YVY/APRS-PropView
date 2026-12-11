@@ -1,6 +1,6 @@
 # APRS PropView User Guide
 
-Current version: **1.14.5**. This guide covers the desktop dashboard, mobile companion, settings and built-in modem.
+Current version **1.15.0** covers the desktop dashboard, mobile companion, settings and PropView Modem.
 
 Release date: November 19, 2026.
 
@@ -8,7 +8,7 @@ Release date: November 19, 2026.
 
 Install the application and launch it. User login is optional and off by default; no password is required to begin. Set your callsign, SSID, symbol and coordinates under **Settings → Station & Location**. Coordinates can be typed, picked on the map or supplied by the configured GPS source. Use your actual licensed station identity before transmitting.
 
-Open **Settings → Radio & TNC → RF Ports** to configure an external TNC or the built-in experimental modem. APRS-IS is an independent internet feed; configure it in the same category if needed. Start with reception, verify the RF/APRS-IS indicators and packet list, then enable the transmit functions you intend to use. Weather and lightning require their own enable switches under **Alerts & Weather**; setting station coordinates alone does not enable them.
+Open **Settings → Radio & TNC → RF Ports** to configure an external TNC or the PropView Modem. APRS-IS is an independent internet feed; configure it in the same category if needed. Start with reception, verify the RF/APRS-IS indicators and packet list, then enable the transmit functions you intend to use. Weather and lightning require their own enable switches under **Alerts & Weather**; setting station coordinates alone does not enable them.
 
 Settings offers **Show Advanced / Show Basic**, category navigation, search, collapsible sections, guided setup, connection diagnostics, operating-mode presets, a configuration-readiness summary and transmit-setting protection. Presets stage changes for review; save them to apply. Settings with a restart requirement identify it in the save feedback. Export a configuration backup before changing network or interface settings.
 
@@ -32,7 +32,7 @@ PROPVIEW_DATA_DIR=/opt/aprs-propview .venv/bin/python main.py --set-operator-pas
 
 The header shows station identity, direct and regional propagation evidence, RF/APRS-IS/browser connection indicators, Data source health and notifications. Theme controls change the UI separately from the map background. The sidebar contains RF stations, APRS-IS stations, packet history, propagation, analytics, operator messages/settings and About/Help. Collapse the sidebar for more map area.
 
-The bottom map toolbar provides **Send OTA Activity Spot**, **View**, **Stations**, **Layers**, **Appearance** and, when User login is enabled, the User login lock button. The built-in modem is configured in **Settings → Radio & TNC → RF Ports**, not from this toolbar.
+The bottom map toolbar provides **Send OTA Activity Spot**, **View**, **Stations**, **Layers**, **Appearance** and, when User login is enabled, the User login lock button. The PropView Modem is configured in **Settings → Radio & TNC → RF Ports**, not from this toolbar.
 
 - **View:** center on your station, enable the local scope/range rings, fit visible stations or create an APRS object. Auto-fit stops after manual map movement; enable it again to resume.
 - **Stations:** show RF and APRS-IS sources, direct RF only, callsign labels and station-type filters. Station lists also filter age, distance, callsign, category and path, and offer sorting.
@@ -53,23 +53,27 @@ Default OpenStreetMap tiles work without a map API key on desktop and mobile. Op
 
 RF Ports supports multiple named serial and TCP interfaces. Serial KISS, TCP KISS and TCP AGWPE server ports are transmit-capable when enabled and connected; TNC2 monitor reception is receive-only. Select the TCP protocol that matches your server. Serial options include flow control and supported initialization profiles/commands. Select the correct COM device, speed or TCP endpoint and any receive-only restrictions. Names appear in packet/station information. TCP interfaces expose connection, error and retry information and reconnect automatically. A green browser connection only confirms the dashboard link, not a radio link.
 
-Digipeater settings control whether received packets may be repeated, including path/deduplication behavior. IGate settings control RF-to-APRS-IS and optional APRS-IS-to-RF traffic, subject to route restrictions. Review paths and station settings before enabling these functions. A receive-only interface is never a transmit path. APRS-IS → RF is controlled only in Settings → Radio & TNC → IGate and is off by default. Enable the IGate and APRS-IS → RF there. The built-in modem also needs its general Enable RF transmission switch on to transmit. There is no separate modem gating option.
+Digipeater settings control whether received packets may be repeated, including path/deduplication behavior. IGate settings control RF-to-APRS-IS and optional APRS-IS-to-RF traffic, subject to route restrictions. Review paths and station settings before enabling these functions. A receive-only interface is never a transmit path. APRS-IS → RF is controlled only in Settings → Radio & TNC → IGate and is off by default. Enable the IGate and APRS-IS → RF there. The PropView Modem also needs its general Enable RF transmission switch on to transmit. There is no separate modem gating option.
 
 The digipeater repeats only UI frames, and it won't repeat a packet whose path already holds 8 digipeaters.
 
 Manual **Transmit Beacon** uses the selected RF, APRS-IS or combined route and requires a valid station position. Connected RF reception and RF transmit availability are separate: the modem can receive while TX is disabled. Scheduled beacon intervals and smart beaconing are station functions, independent of whether a browser is currently open.
 
-**Experimental modem:** further radio and hardware testing is needed on Linux, Raspberry Pi and macOS. Performance may vary by platform and audio interface.
+**Modem setup:** further radio and hardware testing is needed on Linux, Raspberry Pi and macOS. Performance may vary by platform and audio interface.
 
-## Built-in modem: reception
+## PropView Modem: reception
 
 The enhanced 1200-baud Bell 202 receiver uses 132 decision and timing lanes in one native engine. Production does not run a comparison decoder or retry uncertain bits. Filtering, tone-balance hypotheses and adaptive timing improve reception on some signals; additional weak-signal recovery is not guaranteed. Windows, Linux/ARM64 and macOS share the same portable C++17 engine. Physical Raspberry Pi audio performance still needs hardware validation.
 
 
-This development-only original Bell 202 modem handles 1200-baud AFSK APRS. Open **Settings → Radio & TNC → RF Ports → Configure Built-in Modem**. Select the radio's audio input and left/mono or right channel, then **Start receiving**. Use actual local receiver audio for operating the radio. Avoid microphone noise suppression, automatic gain processing, feedback and clipping. Open squelch is supported; ordinary receiver hiss should not count as an APRS carrier.
+The built-in Bell 202 modem handles 1200-baud AFSK APRS. Open **Settings → Radio & TNC → RF Ports → Configure PropView Modem**. Select the radio's audio input and left/mono or right channel, then **Start receiving**. Use actual local receiver audio for operating the radio. Avoid microphone noise suppression, automatic gain processing, feedback and clipping. Open squelch is supported; ordinary receiver hiss should not count as an APRS carrier.
 
 Successful RX setup is saved for automatic reception on subsequent application launches. Saved audio devices are matched by name and host API rather than assuming their numeric device IDs are unchanged. If a saved device is unavailable, startup reports an error instead of choosing an unrelated input or output. Refresh devices and reconfigure it. **Stop** reception disables RX automatic startup and stops TX. Closing the modem window leaves the backend operating; quitting releases the devices while preserving the configured startup choices.
 
+
+The RF Ports section also shows a live input-level meter, reception state and decoded-packet count without opening the modem setup window. The meter indicates audio activity; the decoded count confirms successful packets.
+
+![PropView Modem live input meter in RF Ports, shown with sample audio](../static/img/docs/modem-input-meter.png)
 
 ### Reading modem diagnostics
 
@@ -79,7 +83,7 @@ Successful RX setup is saved for automatic reception on subsequent application l
 - **Clipped samples:** samples near full scale; a rising count suggests lowering input level. **Audio overflows** and **dropped blocks** indicate missing input data or queue pressure.
 - **DSP milliseconds:** processing time for each 20 ms audio block. **Channel busy/clear** is the modem's tone/carrier estimate, independent of whether channel waiting is enabled.
 
-## Built-in modem: transmission and NOMIC
+## PropView Modem: transmission and NOMIC
 
 Start reception first. In **Transmit setup**, explicitly select the soundcard output wired to the radio interface and the output channel. Choose RIGblaster NOMIC RTS, generic serial RTS, serial DTR or radio VOX. For NOMIC select its USB serial COM port and the soundcard output connected to it. The selected RTS line keys PTT and the unused DTR line is held low. VOX uses audio keying without a serial port. The NOMIC's USB/serial connection is not a substitute for selecting the audio output used by your wiring.
 
@@ -89,9 +93,13 @@ Set audio amplitude, TX delay/lead-in and tail, check **Enable RF transmission**
 
 **Send RF test packet** sends one identified APRS status packet without a digipeater path. Start with a dummy load and a second receiver. The modem cannot confirm over-the-air reception merely because audio/PTT completed. Successful TX setup restores the enabled transmit state at application launch; existing scheduled transmissions can then operate. **Stop TX / disable** aborts output, releases serial RTS/DTR and saves TX disabled. Locking a browser is not a radio stop control.
 
-The transmit watchdog bounds audio/serial PTT to ten seconds per packet; VOX release also depends on the radio's own hang time. Output/serial failures disable TX until corrected and reapplied. Reception decoding pauses during local transmission and resynchronizes afterward. The modem remains experimental: verify operation with your actual radio/interface, including open squelch and long-running reception. Separate development settings, executable, port and data preserve stable v1.12.0.
+The transmit watchdog bounds audio/serial PTT to ten seconds per packet; VOX release also depends on the radio's own hang time. Output/serial failures disable TX until corrected and reapplied. Reception decoding pauses during local transmission and resynchronizes afterward. Verify operation with your actual radio/interface, including open squelch and long-running reception. Separate development settings, executable, port and data preserve stable v1.12.0.
 
 ## APRS-IS and packet interpretation
+
+A station can have a separate observation in each feed. **Via RF / Via IS** means both feeds have seen that callsign. Each position and last-heard time follows its own source and expires independently. Use the RF station list and direct or digipeated indicators to inspect reception at your radio.
+
+![Station list showing Via RF / Via IS source badges](../static/img/docs/station-source-badges.png)
 
 Configure callsign, server, port, passcode and filter under **Radio & TNC → APRS-IS**. Unverified/read-only connections can receive; sending requires verification. If a server that has been sending its periodic comment lines goes silent for 120 seconds, PropView drops the connection and reconnects. Packets whose source, destination or path is not a valid address are dropped before tracking, gating or digipeating. Filter helpers support fixed station ranges, moving/my ranges and extra APRS-IS filter tokens. The packet list identifies RF versus internet source; internet reports must not be read as local radio propagation evidence.
 
@@ -118,6 +126,28 @@ WXnow uses a local WXnow.txt file for current conditions and/or scheduled APRS w
 **My Station** evaluates direct RF reception. **Regional** includes broader RF paths. APRS-IS alone does not raise local RF evidence. Counts, distance and time windows contribute to scores; confidence, freshness and direct/relayed distinctions matter more than the score alone. Evidence views explain their observations and distinguish no data, warming up, active observations and stale history.
 
 Propagation and Analytics offer station/distance histories, longest paths, reliability/time-of-day and day-of-week patterns, heatmaps, bearing sectors, historical comparison, anomalies, first-heard stations, possible Sporadic-E, weather graphs and APRS weather-mesh context. Detection is an indication for investigation, not a guarantee of an opening. Data export supports analysis outside the application.
+
+### Band-opening details
+
+The desktop map shows a compact card while an opening is developing, confirmed, at peak, or fading. It shows the start time and longest direct path when one is available. The card disappears when the opening ends.
+
+![Confirmed band-opening card at the lower right of the live map](../static/img/docs/band-opening-live-map.png)
+
+Open the card, either propagation meter, or **View opening** on a live or saved band-opening alert. Live details let you switch between **My Station · Direct RF** and **Regional · All RF**. Alert details show the recorded scope and the thresholds when available. **Replay opening** opens the event window. Older alerts without recorded opening context use a window around the alert time.
+
+![Centered band-opening detail window with RF evidence and Replay opening](../static/img/docs/band-opening-details-centered.png)
+
+### Propagation Replay and video export
+
+Open **Propagation → Propagation Replay** to choose a local date and time range of up to 24 hours. Use the timeline or click the graph to move the map and the regional maximum-distance graph together. Station icons pulse as observations arrive. Direct RF appears in red and known digipeater routes in amber. A relayed station can still appear when a hop position is missing.
+
+![Replay window showing historical stations, RF paths, graph and timeline](../static/img/docs/propagation-replay-centered.png)
+
+Select **Export video** to save a silent, 24-second, 960 × 540 clip. Browsers with WebM support use WebM, with MP4 available where the browser provides it. Keep the replay tab visible during export. The upper-left banner shows APRS PropView, your configured callsign, and the replay timestamp in the browser's time zone.
+
+![Exported video frame with callsign and timestamp over neon RF paths](../static/img/docs/propagation-replay-banner.png)
+
+Replay uses detailed RF history, which is retained for 30 days by default. Older records can use the configured receiver position if they predate historical receiver coordinates. New band-opening alerts survive restarts within the same retention period. When optional User login is enabled, sign in as an operator to load a replay. Screenshots use sample traffic.
 
 Watched VHF paths use a callsign, coordinates or Maidenhead grid plus band, mode, frequency and confidence requirements. Bearing tolerance, probe count, target area, maximum age and cooldown govern evidence. Antenna heights, transmitter power and antenna gain add horizon/EIRP/capability context; they do not replace measured propagation evidence. Watched locations can also receive configured weather/lightning awareness within a radius. **VHF Paths** in Lines controls their map drawing independently of RF reception lines.
 

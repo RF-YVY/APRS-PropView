@@ -1,6 +1,6 @@
 # Linux, Raspberry Pi and macOS builds
 
-The built-in modem now builds a host-native library on Windows, Linux and macOS.
+The PropView Modem now builds a host-native library on Windows, Linux and macOS.
 Run Python 3.11 or newer. Build on the target OS and CPU architecture: a Windows
 DLL or executable cannot be used as a native Linux/Pi/macOS application.
 

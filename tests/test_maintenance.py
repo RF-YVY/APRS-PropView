@@ -44,6 +44,25 @@ class EvidenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['regional_stations_1h'], 1)
         self.assertGreater(result['max_distance_km'], 220)
 
+    async def test_replay_data_preserves_observation_positions_and_alerts(self):
+        start = time.time()
+        packet = parse_packet('W1ABC>APRS:!3600.00N/09000.00W>Test', source='rf')
+        await self.tracker.track_packet(packet)
+        self.tracker.set_my_position(37, -92)
+        await self.tracker.track_packet(parse_packet('W1ABC>APRS:!3800.00N/09000.00W>Test', source='rf'))
+        await self.db.log_path_event('W2ABC', None, None)
+        await self.db.log_propagation(1, 111, 111, 1, 1, 1)
+        alert = {'timestamp': time.time(), 'type': 'my_station_opening', 'message': 'Band opening'}
+        await self.db.log_replay_alerts([alert, alert])
+
+        rows, samples = await self.db.get_replay_data(start, time.time(), 10)
+        self.assertEqual([row['latitude'] for row in rows], [36, 38])
+        self.assertEqual([row['receiver_latitude'] for row in rows], [35, 37])
+        self.assertEqual([row['symbol_code'] for row in rows], ['>', '>'])
+        self.assertEqual(samples[0]['max_distance_km'], 111)
+        self.assertEqual(await self.db.get_replay_alerts(), [alert])
+        self.assertEqual(await self.db.get_replay_data(0, start - 1, 10), ([], []))
+
     async def test_history_survives_movement_and_station_cleanup(self):
         await self.db.log_path_event('W1ABC', 450, 0, is_direct=True, port_name='2m')
         await self.db.log_path_event('W1ABC', 30, 180, is_direct=True, port_name='2m')

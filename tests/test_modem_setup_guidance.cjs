@@ -30,9 +30,9 @@ function guidance(status, external = []) {
 
 test('active built-in RX/TX supplies radio, digipeater and beacon routes', () => {
     const result = guidance({running: true, connected: true, transmit: {enabled: true}});
-    assert.match(result.summary, /Built-in modem \(RX \+ TX\)/);
-    assert.match(result.html, /Built-in modem receiving/);
-    assert.match(result.html, /Built-in modem RF transmit available/);
+    assert.match(result.summary, /PropView Modem \(RX \+ TX\)/);
+    assert.match(result.html, /PropView Modem receiving/);
+    assert.match(result.html, /PropView Modem RF transmit available/);
     assert.match(result.html, /Every 10 min over RF/);
     assert.doesNotMatch(result.html, /RF ports exist|No enabled RF transmit port/);
     assert.ok(!result.readiness.blockers.some(row => row[0] === 'No receive source is enabled.'));
@@ -41,8 +41,8 @@ test('active built-in RX/TX supplies radio, digipeater and beacon routes', () =>
 
 test('RX-only modem counts as reception but cannot provide RF transmission', () => {
     const result = guidance({running: true, connected: true, transmit: {enabled: false}});
-    assert.match(result.summary, /Built-in modem \(RX only\)/);
-    assert.match(result.html, /Built-in modem is RX only/);
+    assert.match(result.summary, /PropView Modem \(RX only\)/);
+    assert.match(result.html, /PropView Modem is RX only/);
     assert.match(result.html, /no transmit route/);
     assert.ok(!result.readiness.blockers.some(row => row[0] === 'No receive source is enabled.'));
 });
@@ -58,7 +58,7 @@ test('stopped or disconnected modem does not satisfy receive checks', () => {
     for (const status of [null, {running: false, connected: false}, {running: true, connected: false, transmit: {enabled: true}}]) {
         const result = guidance(status);
         assert.ok(result.readiness.blockers.some(row => row[0] === 'No receive source is enabled.'));
-        assert.doesNotMatch(result.html, /Built-in modem RF transmit available/);
+        assert.doesNotMatch(result.html, /PropView Modem RF transmit available/);
     }
 });
 

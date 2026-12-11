@@ -13,6 +13,7 @@ def render(text):
             slug=re.sub(r'[^a-z0-9]+','-',label.lower()).strip('-')
             t.attrSet('id',slug);toc.append((slug,label))
     content=MD.renderer.render(tokens,MD.options,{})
+    content=content.replace('src="../static/img/docs/','src="/static/img/docs/')
     for name in ['PUBLIC_HOSTING','DEVELOPMENT_MODEM','linux-raspberry-pi','docker','CROSS_PLATFORM_SETUP']:
         content=content.replace('href="'+name+'.md"','href="/static/guides/'+name+'.html"').replace('href="docs/'+name+'.md"','href="/static/guides/'+name+'.html"')
     current_version=re.search(r'^APP_VERSION = "([^"]+)"', (ROOT/'main.py').read_text(encoding='utf-8'), re.M).group(1)
@@ -22,7 +23,7 @@ def render(text):
 
 def page(title,body,toc):
     nav='<nav aria-label="Contents"><strong>Contents</strong><ul>'+''.join('<li><a href="#'+slug+'">'+html.escape(label)+'</a></li>' for slug,label in toc)+'</ul></nav>'
-    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+html.escape(title)+'</title><style>'+CSS+'</style></head><body><main>'+nav+body+'<p><a href="/static/documentation.html">Full user guide</a> &#183; <a href="/">Dashboard</a></p></main></body></html>'
+    return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+html.escape(title)+'</title><style>'+CSS+'img{max-width:100%;height:auto;border-radius:8px}</style></head><body><main>'+nav+body+'<p><a href="/static/documentation.html">Full user guide</a> &#183; <a href="/">Dashboard</a></p></main></body></html>'
 
 text=(ROOT/'docs/USER_GUIDE.md').read_text(encoding='utf-8')
 body,toc=render(text)

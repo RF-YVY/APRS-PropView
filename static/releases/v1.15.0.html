@@ -1,0 +1,20 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>APRS PropView 1.15.0 changelog</title><style>body{margin:0;background:#101820;color:#e5edf3;font:16px/1.65 system-ui,sans-serif}main{max-width:980px;margin:auto;padding:32px 24px 70px}h1,h2,h3{line-height:1.25;color:#fff}h2{margin-top:2.3em;border-bottom:1px solid #405361;padding-bottom:10px;scroll-margin-top:18px}a{color:#79c9ff}code{background:#243441;padding:2px 5px;border-radius:3px}li{margin:.5em 0}nav{padding:18px 24px;background:#1a2b38;border:1px solid #405361;border-radius:10px}nav ul{columns:2;padding-left:20px}nav li{break-inside:avoid}p,li{overflow-wrap:anywhere}@media(max-width:600px){nav ul{columns:1}main{padding:18px}}img{max-width:100%;height:auto;border-radius:8px}</style></head><body><main><nav aria-label="Contents"><strong>Contents</strong><ul><li><a href="#band-opening-details">Band-opening details</a></li><li><a href="#propagation-replay">Propagation Replay</a></li><li><a href="#video-export">Video export</a></li><li><a href="#rf-and-aprs-is-station-observations">RF and APRS-IS station observations</a></li><li><a href="#propview-modem">PropView Modem</a></li></ul></nav><h1>APRS PropView v1.15.0</h1>
+<p>December 11, 2026</p>
+<h2 id="band-opening-details">Band-opening details</h2>
+<p>The live map shows a card with the phase, start time, and longest direct path during an opening. The card disappears when the opening ends. Open the same centered details from the card, either propagation meter, or <strong>View opening</strong> in a live or saved band-opening alert.</p>
+<p><img src="/static/img/docs/band-opening-live-map.png" alt="Band-opening card on the live map" /></p>
+<p><img src="/static/img/docs/band-opening-details-centered.png" alt="Band-opening details with direct RF evidence and Replay opening" /></p>
+<h2 id="propagation-replay">Propagation Replay</h2>
+<p>Select <strong>Replay opening</strong> in the event details or choose any time range up to 24 hours under <strong>Propagation → Propagation Replay</strong>. Scrub the synchronized map and graph. The map animates APRS symbols and the dashboard's neon RF paths, using known positions for digipeater hops. New band-opening alerts are retained across restarts within the configured history retention period.</p>
+<p><img src="/static/img/docs/propagation-replay-centered.png" alt="Synchronized RF Replay map and graph" /></p>
+<h2 id="video-export">Video export</h2>
+<p>Export a silent, 24-second map video at 960 × 540. A translucent banner shows the app name, your station callsign, and the advancing replay timestamp with its time zone. Export format depends on browser support.</p>
+<p><img src="/static/img/docs/propagation-replay-banner.png" alt="Exported map video frame with translucent station and timestamp banner" /></p>
+<h2 id="rf-and-aprs-is-station-observations">RF and APRS-IS station observations</h2>
+<p>Stations heard through both feeds show <strong>Via RF / Via IS</strong>. Each feed retains its own position, last-heard time, and expiry so a newer APRS-IS report preserves the earlier RF observation.</p>
+<p><img src="/static/img/docs/station-source-badges.png" alt="Dual-source station reception badges" /></p>
+<h2 id="propview-modem">PropView Modem</h2>
+<p>RF Ports now displays live input level, reception state, clipping status when detected, and the decoded-packet count. Modem naming and setup guidance are consistent across RF Ports, transmit controls, IGate, and the user guide. Further radio and audio-interface testing is still needed on Linux, Raspberry Pi, and macOS.</p>
+<p><img src="/static/img/docs/modem-input-meter.png" alt="Live input level and decoded-packet count in RF Ports" /></p>
+<p>Screenshots use sample traffic and audio. See the <a href="/static/documentation.html">full user guide</a> for setup, retention, and replay controls.</p>
+<p><a href="/static/documentation.html">Full user guide</a> &#183; <a href="/">Dashboard</a></p></main></body></html>

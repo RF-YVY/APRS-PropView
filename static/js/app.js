@@ -2369,6 +2369,12 @@
         div.innerHTML = `<span class="alert-notif-icon">🚨</span> <b>${_escapeHTML(title)}</b> ` +
             `RF: ${alert.rf_stations ?? 0} stations · Max: ${window.formatDist(alert.max_distance_km || 0, 0)} · ` +
             `${_escapeHTML((alert.level || 'unknown').toUpperCase())}`;
+        const details = document.createElement('button');
+        details.type = 'button';
+        details.className = 'btn btn-sm';
+        details.textContent = 'View opening';
+        details.addEventListener('click', () => window.pvEvidence?.openAlert(alert));
+        div.append(' ', details);
         document.body.appendChild(div);
         // Auto-dismiss after 15 seconds
         setTimeout(() => { div.classList.add('fade-out'); }, 12000);

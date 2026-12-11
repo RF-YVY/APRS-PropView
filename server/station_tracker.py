@@ -594,6 +594,10 @@ class StationTracker:
                 is_direct=is_direct,
                 latitude=packet.latitude,
                 longitude=packet.longitude,
+                receiver_latitude=self.my_lat,
+                receiver_longitude=self.my_lon,
+                symbol_table=packet.symbol_table,
+                symbol_code=packet.symbol_code,
                 commit=False,
             )
 
@@ -1244,6 +1248,14 @@ class StationTracker:
                 # Check for band opening alerts
                 if self._alert_manager:
                     alerts = self._alert_manager.check_and_alert(prop_data)
+                    if alerts:
+                        for alert in alerts:
+                            if prop_data["event"]["active"]:
+                                alert["opening"] = prop_data["event"]
+                        try:
+                            await self.db.log_replay_alerts(alerts)
+                        except Exception:
+                            logger.exception("Could not save band-opening alerts for replay")
                     for alert in alerts:
                         logger.info(f"Alert triggered: {alert['type']} — Score: {alert['score']}")
                         await self._alert_manager.send_alert(alert)

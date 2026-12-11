@@ -733,14 +733,14 @@ class PropViewMap {
         const needle = (query || '').trim().toUpperCase();
         if (!needle) return { found: false, message: 'Enter a callsign to search.' };
 
-        const candidates = Object.keys(this.stationMeta);
+        const candidates = [...new Set(Object.values(this.stationMeta).map(meta => meta.callsign))];
         const exact = candidates.find(call => call.toUpperCase() === needle);
         const prefix = candidates.find(call => call.toUpperCase().startsWith(needle));
         const partial = candidates.find(call => call.toUpperCase().includes(needle));
         const call = exact || prefix || partial;
         if (!call) return { found: false, message: `Station ${needle} is not on the map.` };
 
-        const meta = this.stationMeta[call];
+        const meta = this.stationMeta[call] || this.stationMeta[this._stationMetaKey(call, 'aprs_is')];
         const markers = meta.source === 'rf' ? this.rfMarkers : this.isMarkers;
         const layer = meta.source === 'rf' ? this.rfLayer : this.isLayer;
         const marker = markers[call];
@@ -984,7 +984,7 @@ class PropViewMap {
         // Determine direct-heard vs via-digi for RF stations
         const isDirect = source === 'rf' ? (station.is_direct ?? this._isDirectPath(station.last_path)) : null;
         // Store metadata for type and path filtering
-        this.stationMeta[call] = { source, symbol_table: symTable, symbol_code: symCode, category, last_heard: station.last_heard || 0, is_direct: isDirect, station: { ...station } };
+        this.stationMeta[this._stationMetaKey(call, source)] = { callsign: call, source, symbol_table: symTable, symbol_code: symCode, category, last_heard: station.last_heard || 0, is_direct: isDirect, station: { ...station } };
 
         const heardViaHtml = isDirect === true
             ? '<span style="color:#3fb950;font-weight:600;">Direct</span>'
@@ -1014,6 +1014,7 @@ class PropViewMap {
                 <span class="popup-source-tag popup-tag-${source}">${sourceLabel}</span>
             </div>
             <table class="popup-table">
+                <tr><td class="popup-lbl">Observed</td><td>${window.pvStations?.observedSources(call) || (source === 'rf' ? 'Via RF' : 'Via IS')}</td></tr>
                 <tr><td class="popup-lbl">Type</td><td>${this._escapeHtml(symName || 'Unknown')}</td></tr>
                 <tr><td class="popup-lbl">Distance</td><td>${distStr}${headingStr ? ' · ' + headingStr : ''}</td></tr>
                 <tr><td class="popup-lbl">Heard</td><td>${timeStr}${agoStr ? ' (' + agoStr + ')' : ''}</td></tr>
@@ -1092,6 +1093,10 @@ class PropViewMap {
         if (this.autoFit && !this._userInteracted) this.autoFitNow();
     }
 
+    _stationMetaKey(callsign, source) {
+        return source === 'rf' ? callsign : `aprs_is:${callsign}`;
+    }
+
     removeStation(callsign, source) {
         const markers = source === 'rf' ? this.rfMarkers : this.isMarkers;
         const layer = source === 'rf' ? this.rfLayer : this.isLayer;
@@ -1106,7 +1111,7 @@ class PropViewMap {
             delete this.rfLineData[callsign];
         }
 
-        delete this.stationMeta[callsign];
+        delete this.stationMeta[this._stationMetaKey(callsign, source)];
     }
 
     removeRfMapMarker(callsign) {
@@ -1142,7 +1147,8 @@ class PropViewMap {
         const center = this.map.latLngToLayerPoint(marker.getLatLng());
         const threshold = Math.max(24, Math.round(this._markerMetrics(false).icon * 0.95));
         const records = [];
-        for (const [callsign, meta] of Object.entries(this.stationMeta || {})) {
+        for (const [key, meta] of Object.entries(this.stationMeta || {})) {
+            const callsign = meta.callsign || key;
             const candidate = this._markerForStation(callsign, meta.source);
             const layer = meta.source === 'rf' ? this.rfLayer : this.isLayer;
             if (!candidate || !layer?.hasLayer(candidate)) continue;
@@ -1236,12 +1242,14 @@ class PropViewMap {
     ghostStaleMarkers(ghostMinutes) {
         if (!ghostMinutes || ghostMinutes <= 0) {
             // Ghosting disabled — remove all ghost classes
-            for (const [call, meta] of Object.entries(this.stationMeta)) {
+            for (const [key, meta] of Object.entries(this.stationMeta)) {
+                const call = meta.callsign || key;
                 this._setGhost(call, meta.source, false);
             }
             return;
         }
-        for (const [call, meta] of Object.entries(this.stationMeta)) {
+        for (const [key, meta] of Object.entries(this.stationMeta)) {
+            const call = meta.callsign || key;
             const isStale = this._isStationStale(meta.last_heard, ghostMinutes);
             this._setGhost(call, meta.source, isStale);
         }
@@ -1496,7 +1504,8 @@ class PropViewMap {
     }
 
     refreshOpenPopups() {
-        for (const [call, meta] of Object.entries(this.stationMeta || {})) {
+        for (const [key, meta] of Object.entries(this.stationMeta || {})) {
+            const call = meta.callsign || key;
             const markers = meta.source === 'rf' ? this.rfMarkers : this.isMarkers;
             const marker = markers[call];
             if (marker?.isPopupOpen?.() && meta.station) {
@@ -1739,7 +1748,7 @@ class PropViewMap {
      * Apply type filter to a single station marker.
      */
     _applyTypeFilterToStation(callsign, source) {
-        const meta = this.stationMeta[callsign];
+        const meta = this.stationMeta[this._stationMetaKey(callsign, source)];
         if (!meta) return;
 
         const markers = source === 'rf' ? this.rfMarkers : this.isMarkers;
@@ -1784,7 +1793,7 @@ class PropViewMap {
     applyAllTypeFilters() {
         for (const callsign in this.stationMeta) {
             const meta = this.stationMeta[callsign];
-            this._applyTypeFilterToStation(callsign, meta.source);
+            this._applyTypeFilterToStation(meta.callsign || callsign, meta.source);
         }
     }
 
@@ -1990,7 +1999,8 @@ class PropViewMap {
         if (!expireMinutes || expireMinutes <= 0) return;
         const cutoff = Date.now() / 1000 - expireMinutes * 60;
         const toRemove = [];
-        for (const [call, meta] of Object.entries(this.stationMeta)) {
+        for (const [key, meta] of Object.entries(this.stationMeta)) {
+            const call = meta.callsign || key;
             if (meta.last_heard > 0 && meta.last_heard < cutoff) {
                 toRemove.push({ call, source: meta.source });
             }

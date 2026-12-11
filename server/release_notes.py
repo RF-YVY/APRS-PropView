@@ -8,11 +8,17 @@ from server.config_io import atomic_write
 logger = logging.getLogger('propview.release')
 
 RELEASES = {
+    '1.15.0': [
+        'Replay a band opening or custom time range with a synchronized RF map and propagation graph.',
+        'Export a short video with neon RF paths, your station callsign, and the replay timestamp.',
+        'Open the same band-opening details from the live map, propagation meters, or alerts.',
+        'See live PropView Modem input levels in RF Ports and independent Via RF and Via IS station observations.',
+    ],
     '1.14.6': [
         'Map tile downloads now use the bundled CA certificates alongside system trust, with better logging when a download fails.',
     ],
     '1.14.5': [
-        'External TNC connection status no longer counts the unused built-in modem as a disconnected port.',
+        'External TNC connection status no longer counts the unused PropView Modem as a disconnected port.',
         'Contributor fixes improve APRS validation, digipeating, position encoding and APRS-IS connection recovery.',
         'Slow alerts and threshold recommendations no longer stall packet processing; unattended configuration and weather recovery are improved.',
         'Security hardening adds an inline-script-blocking CSP, per-address login and WebSocket fairness, and tile-proxy zoom limits.',
@@ -34,24 +40,24 @@ RELEASES = {
                'Added a separate, optional Heard me map overlay for reported reception of your RF transmissions.'],
     '1.14.1': [
         '[FIX] APRS-IS to RF is controlled only in IGate settings; removed the duplicate modem option and its hidden veto.',
-        '[FIX] IGate master/direction switches apply live; built-in modem RF transmission must still be enabled.',
+        '[FIX] IGate master/direction switches apply live; PropView Modem RF transmission must still be enabled.',
     ],
     '1.14.0': [
         '[NEW] Enhanced 132-lane Bell 202 receiver with one native receive engine and bounded memory; no reference decoder or bit repair runs in production.',
-        '[NEW] Optional built-in modem APRS-IS to RF gating, disabled by default and subject to existing IGate routing checks.',
+        '[NEW] Optional PropView Modem APRS-IS to RF gating, disabled by default and subject to existing IGate routing checks.',
         '[FIX] RF transmit and clear-channel controls are prominent and adjacent; removed the offline WAV test section from the modem window.',
-        '[FIX] Setup guidance recognizes built-in modem RX/TX; uptime shows days after 24 hours and the toolbar lock button includes Login.',
+        '[FIX] Setup guidance recognizes PropView Modem RX/TX; uptime shows days after 24 hours and the toolbar lock button includes Login.',
     ],
     '1.13.1': [
         'Fixed corrupted characters in toolbar icons, application text, Markdown guides and generated changelogs.',
         'Added explicit UTF-8 handling and encoding regression checks; rebuilt all platform packages.',
     ],
     '1.13.0': [
-        'Experimental built-in soundcard modem: RX/TX, millisecond transmit delay, serial/VOX PTT, diagnostics, WAV tests and saved startup settings.',
+        'PropView Modem: RX/TX, millisecond transmit delay, serial/VOX PTT, diagnostics, WAV tests and saved startup settings.',
         'Web and mobile access on port 14501 across LAN and Tailscale, with operator-protected controls.',
         'Operator sessions, OTA activity spots, custom header icons, RF line controls and live digipeater fixes.',
         'Linux/Pi/macOS native builds, deployment support, updated documentation and the full changelog since v1.11.1.',
-        'Experimental modem: further testing is needed on Linux, Raspberry Pi and macOS.',
+        'Modem setup: further testing is needed on Linux, Raspberry Pi and macOS.',
     ],
     '1.13.0-dev.11': [
         'Matched Lines button size to adjacent Appearance buttons.',
@@ -59,7 +65,7 @@ RELEASES = {
         'Rewrote in-app help and full documentation from a shared current-feature user guide, including modem RX/TX, OTA spots, authentication, weather, mapping, integrations and troubleshooting.',
     ],
     '1.13.0-dev.10': [
-        'Moved built-in modem setup from the map toolbar to Settings RF Ports.',
+        'Moved PropView Modem setup from the map toolbar to Settings RF Ports.',
         'Renamed the spot button and dialog to Send OTA Activity Spot.',
     ],
     '1.13.0-dev.9': [
@@ -70,7 +76,7 @@ RELEASES = {
     ],
     '1.13.0-dev.7': [
         'RF source health now shows Listening when the receiver is connected but no RF packets have been decoded this session, preserving Live and Stale packet freshness states.',
-        'Moved Send APRS SPOT to the map toolbar beside the built-in modem control.',
+        'Moved Send APRS SPOT to the map toolbar beside the PropView Modem control.',
     ],
     '1.13.0-dev.6': [
         'Channel wait toggle now applies immediately and persists across restarts; the active mode is shown beside TX status.',
@@ -81,7 +87,7 @@ RELEASES = {
         'Added Wait for clear channel in modem transmit settings, enabled by default. Disable and apply to bypass carrier waiting for all modem transmissions.',
     ],
     '1.13.0-dev.4': [
-        'Built-in modem connection and transmit changes now update dashboard RF status without a separate Settings RF port.',
+        'PropView Modem connection and transmit changes now update dashboard RF status without a separate Settings RF port.',
         'Manual beacon readiness respects modem TX enable; source health recognizes modem reception.',
         'Carrier detection requires sustained tone evidence so short noise peaks do not hold the channel busy.',
     ],
@@ -98,7 +104,7 @@ RELEASES = {
         'Separate development installation, local data, port 14502 and disabled stable-channel updates.',
         'Original native 1200-baud soundcard decoder with live input levels, clipping and receive diagnostics.',
         'Decode recorded PCM WAV files and download a generated test recording without transmitting RF.',
-        'Experimental receive-only modem; reception performance still requires real-radio testing.',
+        'Built-in receive-only modem; reception performance still requires real-radio testing.',
     ],
     '1.12.0': [
         'Public dashboards are read-only. Remote operator sessions protect settings, messages, manual transmissions and updates.',

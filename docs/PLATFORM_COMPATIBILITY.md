@@ -27,7 +27,7 @@ the pre-remediation code, not the current implementation.
 
 ## Current status
 
-| Platform | Core protocols and dashboard | Built-in soundcard modem | Packaging |
+| Platform | Core protocols and dashboard | PropView Modem | Packaging |
 | --- | --- | --- | --- |
 | Linux x86_64 | Protocol/config smoke checks passed under Ubuntu WSL; full web stack untested there | Blocked by Windows DLL loader/build and COM-only PTT | Docker launch configuration conflicts with dev bootstrap |
 | Raspberry Pi / Linux ARM64 | Expected to be portable at the Python layer; not tested on Pi | Requires ARM64 native build, platform loader, audio dependencies and serial-path support | Workflow declares linux/arm64, but that does not establish working runtime support |

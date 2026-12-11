@@ -89,6 +89,13 @@ CREATE TABLE IF NOT EXISTS ducting_log (
     inversion_detected INTEGER DEFAULT 0
 );
 
+CREATE TABLE IF NOT EXISTS replay_alerts (
+    timestamp REAL NOT NULL,
+    type TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    PRIMARY KEY (timestamp, type)
+);
+
 CREATE TABLE IF NOT EXISTS path_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp REAL NOT NULL,
@@ -177,6 +184,10 @@ class Database:
             "path_history": {
                 "latitude": "ALTER TABLE path_history ADD COLUMN latitude REAL",
                 "longitude": "ALTER TABLE path_history ADD COLUMN longitude REAL",
+                "receiver_latitude": "ALTER TABLE path_history ADD COLUMN receiver_latitude REAL",
+                "receiver_longitude": "ALTER TABLE path_history ADD COLUMN receiver_longitude REAL",
+                "symbol_table": "ALTER TABLE path_history ADD COLUMN symbol_table TEXT",
+                "symbol_code": "ALTER TABLE path_history ADD COLUMN symbol_code TEXT",
                 "port_name": "ALTER TABLE path_history ADD COLUMN port_name TEXT DEFAULT ''",
             },
         }.items():
@@ -545,6 +556,37 @@ class Database:
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
+    async def log_replay_alerts(self, alerts):
+        await self.db.executemany(
+            "INSERT OR IGNORE INTO replay_alerts (timestamp, type, payload) VALUES (?, ?, ?)",
+            [(alert["timestamp"], alert["type"], json.dumps(alert)) for alert in alerts],
+        )
+        await self.db.commit()
+
+    async def get_replay_alerts(self):
+        cursor = await self.db.execute(
+            "SELECT payload FROM replay_alerts ORDER BY timestamp DESC, type LIMIT 100"
+        )
+        return [json.loads(row["payload"]) for row in await cursor.fetchall()]
+
+    async def get_replay_data(self, start, end, limit):
+        cursor = await self.db.execute(
+            """SELECT timestamp, callsign, path, hop_count, is_direct, latitude, longitude,
+                      receiver_latitude, receiver_longitude, symbol_table, symbol_code
+               FROM path_history WHERE timestamp BETWEEN ? AND ?
+                   AND latitude BETWEEN -90 AND 90 AND longitude BETWEEN -180 AND 180
+                   AND (latitude != 0 OR longitude != 0)
+               ORDER BY timestamp, id LIMIT ?""",
+            (start, end, limit + 1),
+        )
+        observations = [dict(row) for row in await cursor.fetchall()]
+        cursor = await self.db.execute(
+            """SELECT timestamp, max_distance_km, rf_station_count FROM propagation_log
+               WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp, id""",
+            (start, end),
+        )
+        return observations, [dict(row) for row in await cursor.fetchall()]
+
     # ── Statistics ──────────────────────────────────────────────────
 
     async def get_stats(self) -> Dict[str, Any]:
@@ -627,13 +669,19 @@ class Database:
         commit: bool = True,
         latitude: Optional[float] = None,
         longitude: Optional[float] = None,
+        receiver_latitude: Optional[float] = None,
+        receiver_longitude: Optional[float] = None,
+        symbol_table: Optional[str] = None,
+        symbol_code: Optional[str] = None,
     ):
         now = time.time()
         await self.db.execute(
             """INSERT INTO path_history
-               (timestamp, callsign, distance_km, heading, path, port_name, hop_count, is_direct, latitude, longitude)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (now, callsign, distance_km, heading, path, port_name, hop_count, 1 if is_direct else 0, latitude, longitude),
+               (timestamp, callsign, distance_km, heading, path, port_name, hop_count, is_direct, latitude, longitude,
+                receiver_latitude, receiver_longitude, symbol_table, symbol_code)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (now, callsign, distance_km, heading, path, port_name, hop_count, int(is_direct), latitude, longitude,
+             receiver_latitude, receiver_longitude, symbol_table, symbol_code),
         )
         if commit:
             await self.db.commit()
@@ -793,7 +841,7 @@ class Database:
             packet_count=rf_daily_summary.packet_count+excluded.packet_count,
             max_distance_km=MAX(COALESCE(rf_daily_summary.max_distance_km,0),COALESCE(excluded.max_distance_km,0))""", (cutoff,))
         await self.db.execute("DELETE FROM packets WHERE timestamp < ?", (time.time()-packet_days*86400,))
-        for table in ('path_history', 'propagation_log', 'ducting_log'):
+        for table in ('path_history', 'propagation_log', 'ducting_log', 'replay_alerts'):
             await self.db.execute(f"DELETE FROM {table} WHERE timestamp < ?", (cutoff,))
         await self.db.commit()
         await self.db.execute("PRAGMA optimize")

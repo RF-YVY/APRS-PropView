@@ -8,15 +8,15 @@ Released October 23, 2026.
 - Fixed the View, Stations, Layers and Appearance dropdown indicators. CSS chevrons now use encoding-independent character escapes.
 - Repaired both single and repeated UTF-8/Windows-code-page conversion errors while preserving intended symbols and emoji.
 - Made text-file encoding explicit in maintenance/configuration code, added UTF-8 editor defaults, and added regression checks for invalid UTF-8 and common corruption patterns.
-- Regenerated bundled documentation from the corrected Markdown sources and rebuilt platform packages. The experimental-modem disclaimer and the full changes since v1.11.1 remain included.
+- Regenerated bundled documentation from the corrected Markdown sources and rebuilt platform packages. The modem setup guidance and the full changes since v1.11.1 remain included.
 
 ## v1.13.0 — changes since v1.11.1
 
 Released October 23, 2026. This release consolidates the unpublished v1.12.0 work and the v1.13.0 development series into one public release.
 
-### Experimental built-in soundcard modem
+### PropView Modem
 
-**The built-in modem is experimental. Further radio and hardware testing is needed on Linux, Raspberry Pi and macOS. Reception, transmission and PTT behavior may vary by platform and audio interface.** Software tests are not a substitute for validating your radio setup.
+**Further radio and hardware testing is needed on Linux, Raspberry Pi and macOS. Reception, transmission and PTT behavior may vary by platform and audio interface.** Software tests are not a substitute for validating your radio setup.
 
 - Added an original native 1200-baud Bell 202/AFSK modem with AX.25 framing, FCS checking, HDLC bit stuffing and NRZI encoding/decoding. External KISS serial, KISS TCP and AGWPE connections remain available.
 - Added soundcard reception with selectable radio audio input and mono/left or right stereo channel. Four decoder lanes attempt reception with different thresholds.
@@ -27,8 +27,8 @@ Released October 23, 2026. This release consolidates the unpublished v1.12.0 wor
 - Added Stop TX, bounded audio/PTT operation, a ten-second keying watchdog, frame validation and error reporting for audio underruns and unavailable interfaces.
 - Added **Wait for clear channel**, enabled by default. Its checkbox sits beside its label, changes apply immediately, the selected mode is visible, and the choice survives restarts. Carrier detection requires sustained tone evidence to reduce busy indications from short noise peaks.
 - Saved RX and enabled TX settings restore at launch, matching audio interfaces by name and host API. Stop RX disables reception auto-start; Stop TX disables TX auto-start. Transmission is initially disabled until configured and enabled.
-- Integrated the modem into RF connection status, source health, manual transmission readiness, configured beacons, messages, OTA spots and digipeating without requiring a duplicate external RF port. APRS-IS-to-RF gating remains disabled on the built-in modem interface.
-- Moved modem setup into **Settings → Radio & TNC → RF Ports**. Added an experimental-platform notice directly in the modem window.
+- Integrated the modem into RF connection status, source health, manual transmission readiness, configured beacons, messages, OTA spots and digipeating without requiring a duplicate external RF port. APRS-IS-to-RF gating remains disabled on the PropView Modem interface.
+- Moved modem setup into **Settings → Radio & TNC → RF Ports**. Added a platform setup notice directly in the modem window.
 
 ### Remote access, web server and mobile dashboard
 
@@ -64,7 +64,7 @@ Released October 23, 2026. This release consolidates the unpublished v1.12.0 wor
 - Digipeater callsign, aliases and duplicate-window changes now apply live rather than retaining startup values.
 - Retained explicit alias matching and duplicate suppression. A request for WIDE2-2 requires that alias to be configured; the default WIDE1-1/WIDE2-1 aliases do not automatically authorize every WIDEn-N request.
 - A connected receiver with no decoded packet this session is shown as listening. Stale data uses a yellow indicator and label; red indicates offline/error conditions. The combined health indicator follows the same distinction.
-- Improved RF readiness/status integration for the built-in modem and preserved receive-only port restrictions.
+- Improved RF readiness/status integration for the PropView Modem and preserved receive-only port restrictions.
 
 ### Map, settings and appearance
 

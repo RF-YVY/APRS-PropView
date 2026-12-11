@@ -315,7 +315,7 @@
         const rfBeaconRoute = modemTransmitting() || rfCards.some((card) => !rfCardField(card, 'rx_only_rf')?.checked);
         const beaconRoutes = [rfBeaconRoute ? 'RF' : '', aprs ? 'APRS-IS' : ''].filter(Boolean);
         const roles = [];
-        if (modemReceiving()) roles.push(`Built-in modem (${modemTransmitting() ? 'RX + TX' : 'RX only'})`);
+        if (modemReceiving()) roles.push(`PropView Modem (${modemTransmitting() ? 'RX + TX' : 'RX only'})`);
         if (rfCards.length) roles.push(`${rfCards.length} RF port${rfCards.length === 1 ? '' : 's'}`);
         if (digipeater) roles.push('Digipeater');
         if (rfToIs) roles.push('RF→IS iGate');
@@ -332,7 +332,7 @@
             const externalDetail = rfCards.length
                 ? rfCards.map(rfPortDescription).join(' · ')
                 : (allRfCards.length ? 'RF ports exist, but none is enabled.' : 'Choose Serial for a directly attached TNC or TCP for KISS/AGWPE software.');
-            const modemDetail = modemReceiving() ? `Built-in modem receiving · ${modemTransmitting() ? 'RF TX enabled' : 'RX only; enable TX in Configure Built-in Modem if needed'}` : '';
+            const modemDetail = modemReceiving() ? `PropView Modem receiving · ${modemTransmitting() ? 'RF TX enabled' : 'RX only; enable TX in Configure PropView Modem if needed'}` : '';
             const rfDetail = [modemDetail, rfCards.length || !modemDetail ? externalDetail : ''].filter(Boolean).join(' · ');
             items.push(setupGuideItem(modemReceiving() || rfCards.length ? 'done' : 'needed', 'Radio / TNC connection', rfDetail, 'radio', 'rf-ports'));
         }
@@ -354,7 +354,7 @@
             const isToRfReady = !isToRf || gatedTx;
             const detail = !igate
                 ? 'Direction selected while the IGate itself is disabled.'
-                : `${directions}${isToRf && !gatedTx ? (modemReceiving() ? ' · enable RF transmission in Configure Built-in Modem, or choose an external gated-transmit port' : ' · no enabled port permits gated RF transmit') : ''}`;
+                : `${directions}${isToRf && !gatedTx ? (modemReceiving() ? ' · enable RF transmission in Configure PropView Modem, or choose an external gated-transmit port' : ' · no enabled port permits gated RF transmit') : ''}`;
             const state = igate && hasDirection && isToRfReady ? (isToRf ? 'review' : 'done') : 'needed';
             items.push(setupGuideItem(state, 'IGate directions', detail, 'radio', 'igate'));
         }
@@ -363,7 +363,7 @@
             const aliases = readValue('cfg-digi-aliases');
             const rfTx = modemTransmitting() || rfCards.some((card) => !rfCardField(card, 'rx_only_rf')?.checked);
             const complete = !!aliases && rfTx;
-            const detail = `${aliases ? `Aliases ${aliases}` : 'Aliases not set'} · ${modemTransmitting() ? 'Built-in modem RF transmit available' : rfTx ? 'RF transmit port available' : modemReceiving() ? 'Built-in modem is RX only; enable TX in Configure Built-in Modem' : 'No enabled RF transmit port'}`;
+            const detail = `${aliases ? `Aliases ${aliases}` : 'Aliases not set'} · ${modemTransmitting() ? 'PropView Modem RF transmit available' : rfTx ? 'RF transmit port available' : modemReceiving() ? 'PropView Modem is RX only; enable TX in Configure PropView Modem' : 'No enabled RF transmit port'}`;
             items.push(setupGuideItem(complete ? 'review' : 'needed', 'Digipeater', detail, 'radio', 'digipeater'));
         }
 

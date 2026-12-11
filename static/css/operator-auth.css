@@ -125,3 +125,9 @@ html:not(.operator-authenticated) #m-btn-gps { display: none !important; }
 #security-setup-dialog input { display: block; box-sizing: border-box; width: 100%; padding: 9px; margin-top: 4px; }
 #security-setup-dialog button { cursor: pointer; background: #253b52; color: #fff; border: 1px solid #748ba1; border-radius: 4px; padding: 8px; }
 #security-setup-error { color: #ffb3b3; }
+
+.modem-settings-monitor { display:grid; gap:6px; width:100%; }
+.modem-settings-monitor meter { width:100%; height:24px; accent-color:#3fb950; }
+.modem-settings-monitor meter::-webkit-meter-optimum-value { background:#3fb950; }
+.modem-settings-monitor meter::-moz-meter-bar { background:#3fb950; }
+#settings-modem-level-text { color:var(--text-muted, #8b949e); font-size:0.85rem; }

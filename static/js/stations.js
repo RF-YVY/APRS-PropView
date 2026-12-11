@@ -45,6 +45,7 @@ class StationManager {
 
         this._reconcileMapStation(station, { announceActivity: true });
         this._scheduleRenderStationList(source);
+        this._scheduleRenderStationList(source === 'rf' ? 'aprs_is' : 'rf');
     }
 
     loadInitialStations(rfList, isList) {
@@ -63,7 +64,7 @@ class StationManager {
         if (source === 'rf' && this.rfStations[callsign]) {
             delete this.rfStations[callsign];
             this._renderStationList('rf');
-        } else if (this.isStations[callsign]) {
+        } else if (source !== 'rf' && this.isStations[callsign]) {
             delete this.isStations[callsign];
             this._renderStationList('aprs_is');
         }
@@ -214,7 +215,7 @@ class StationManager {
             <div class="station-item ${source}" data-callsign="${escapedCallAttr}" data-source="${source}" data-last-heard="${station.last_heard || 0}" data-packet-count="${count}">
                 <div class="station-icon">${icon}</div>
                 <div class="station-info">
-                    <div class="station-call">${call} ${directBadge} ${portBadge}</div>
+                    <div class="station-call">${call} ${directBadge} ${portBadge} <span class="heard-badge">${this.observedSources(station.callsign)}</span></div>
                     <div class="station-detail">${comment || path || '&mdash;'}</div>
                 </div>
                 <div class="station-meta">
@@ -517,67 +518,21 @@ class StationManager {
 
     _reconcileMapStation(station, options = {}) {
         if (!window.pvMap || !station?.callsign) return;
-        if (station.source === 'rf') {
-            if (this._hasNewerAprsIsPosition(station)) {
-                window.pvMap.removeRfMapMarker(station.callsign);
-                return;
-            }
-            window.pvMap.addOrUpdateStation(station, options);
-            return;
-        }
-
         window.pvMap.addOrUpdateStation(station, options);
-        if (this._shouldRetireRfMapForAprsIs(station)) {
-            window.pvMap.removeRfMapMarker(station.callsign);
-        }
+        // Refresh the other source's details without changing its position or clock.
+        const other = station.source === 'rf'
+            ? this.isStations[station.callsign] : this.rfStations[station.callsign];
+        if (other) window.pvMap.addOrUpdateStation(other);
     }
 
     _rebuildMapStations() {
-        Object.values(this.rfStations).forEach((station) => {
-            if (!this._hasNewerAprsIsPosition(station)) {
-                window.pvMap?.addOrUpdateStation(station);
-            } else {
-                window.pvMap?.removeRfMapMarker(station.callsign);
-            }
-        });
-        Object.values(this.isStations).forEach((station) => {
-            window.pvMap?.addOrUpdateStation(station);
-            if (this._shouldRetireRfMapForAprsIs(station)) {
-                window.pvMap?.removeRfMapMarker(station.callsign);
-            }
-        });
+        Object.values(this.rfStations).forEach(station => window.pvMap?.addOrUpdateStation(station));
+        Object.values(this.isStations).forEach(station => window.pvMap?.addOrUpdateStation(station));
     }
 
-    _hasNewerAprsIsPosition(rfStation) {
-        const isStation = this.isStations[rfStation.callsign];
-        return this._sameCallAprsIsSupersedesRf(isStation, rfStation);
-    }
-
-    _shouldRetireRfMapForAprsIs(isStation) {
-        const rfStation = this.rfStations[isStation.callsign];
-        return this._sameCallAprsIsSupersedesRf(isStation, rfStation);
-    }
-
-    _sameCallAprsIsSupersedesRf(isStation, rfStation) {
-        if (!isStation || !rfStation) return false;
-        if (!this._hasUsablePosition(isStation) || !this._hasUsablePosition(rfStation)) return false;
-        const isTime = Number(isStation.last_heard || 0);
-        const rfTime = Number(rfStation.last_heard || 0);
-        if (isTime < rfTime) return false;
-        return this._positionsDiffer(isStation, rfStation);
-    }
-
-    _hasUsablePosition(station) {
-        return !!station
-            && Number.isFinite(Number(station.latitude))
-            && Number.isFinite(Number(station.longitude))
-            && !(Number(station.latitude) === 0 && Number(station.longitude) === 0);
-    }
-
-    _positionsDiffer(a, b) {
-        const latDiff = Math.abs(Number(a.latitude) - Number(b.latitude));
-        const lonDiff = Math.abs(Number(a.longitude) - Number(b.longitude));
-        return latDiff > 0.0001 || lonDiff > 0.0001;
+    observedSources(callsign) {
+        return [this.rfStations[callsign] ? 'Via RF' : '',
+            this.isStations[callsign] ? 'Via IS' : ''].filter(Boolean).join(' / ');
     }
 
     _formatBearing(heading) {

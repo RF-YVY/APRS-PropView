@@ -1,6 +1,6 @@
-# PropView 1.13.0: experimental built-in modem
+# PropView 1.13.0: PropView Modem
 
-**Experimental modem:** further testing is needed on Linux, Raspberry Pi and macOS. Performance may vary by platform and audio interface.
+**Modem setup:** further testing is needed on Linux, Raspberry Pi and macOS. Performance may vary by platform and audio interface.
 
 The paths below describe Windows. For Linux, Raspberry Pi, macOS and headless operation, see [Cross-platform setup](CROSS_PLATFORM_SETUP.md).
 
@@ -14,7 +14,7 @@ The paths below describe Windows. For Linux, Raspberry Pi, macOS and headless op
 
 1. Install the release installer or launch its portable executable.
 2. Optionally enable User login in Settings → Security and set a password in the browser. Configure your callsign/location in the application UI as needed.
-3. Open **Settings → Radio & TNC → RF Ports → Configure Built-in Modem**.
+3. Open **Settings → Radio & TNC → RF Ports → Configure PropView Modem**.
 4. Expand **Test with a WAV recording**. Download the generated test WAV, select it and click **Decode recording**. It should recover one synthetic N0CALL packet. Nothing is transmitted, played or inserted in the live map.
 5. To receive radio audio, select the USB audio input (WASAPI preferred when available), choose left/mono or right, and click **Start receiving**. Settings are remembered; successful setup enables automatic reception on subsequent launches.
 6. Check levels, clipping, dropped blocks and decoded packets. Live packets appear in the map and packet history.
@@ -42,7 +42,7 @@ NOMIC references: https://www.westmountainradio.com/product_info.php?products_id
 
 ## Scope
 
-Original experimental Bell 202 1200-baud modem: 132 receive decision/timing lanes, NRZI/HDLC decoding, CRC rejection, and native transmit encoding with continuous-phase AFSK. Serial RTS/DTR and VOX transmission are available only after explicit initial enablement. Existing external TNC features remain available. Only APRS UI frames are supported by the built-in transmitter.
+Original Bell 202 1200-baud modem: 132 receive decision/timing lanes, NRZI/HDLC decoding, CRC rejection, and native transmit encoding with continuous-phase AFSK. Serial RTS/DTR and VOX transmission are available only after explicit initial enablement. Existing external TNC features remain available. Only APRS UI frames are supported by the built-in transmitter.
 
 Synthetic and independent reference-signal tests cover sample rates, moderate noise, tone imbalance, timing offsets, stereo selection, chunk boundaries and corrupt checksums. These are not a field-performance benchmark. Weak-signal, radio-specific and 24/7 reliability testing remain necessary. No claim of parity with mature modems is made.
 
@@ -56,12 +56,12 @@ Install Python requirements and MSVC x64 C++ Build Tools. Run `python native/bui
 
 Open squelch is supported: ordinary hiss should read Channel: clear, while sustained APRS tones read busy. Development build 4 filters short noise peaks before starting the carrier hang timer. If a quiet channel remains busy, check for hum, feedback, or a continuous tone on the selected input; report it with a short WAV recording. RF test packets continue to defer while a carrier is detected.
 
-No additional RF port in Settings is required for the built-in modem. Start receiving to show RF connected; enable and apply transmit settings to make manual RF transmissions available. Station beacons also require station coordinates.
+No additional RF port in Settings is required for the PropView Modem. Start receiving to show RF connected; enable and apply transmit settings to make manual RF transmissions available. Station beacons also require station coordinates.
 
 ### Optional channel wait
 
-Transmit setup includes **Wait for clear channel**, checked by default. Uncheck it (applies immediately) to bypass carrier waiting for all built-in modem transmissions, including the test packet, beacons and messages. Carrier diagnostics continue running. The choice is saved across application restarts. Saved RX and enabled TX automatically resume at launch. Stop TX, frame validation and the PTT watchdog remain active in either mode.
+Transmit setup includes **Wait for clear channel**, checked by default. Uncheck it (applies immediately) to bypass carrier waiting for all PropView Modem transmissions, including the test packet, beacons and messages. Carrier diagnostics continue running. The choice is saved across application restarts. Saved RX and enabled TX automatically resume at launch. Stop TX, frame validation and the PTT watchdog remain active in either mode.
 
 ## v1.14.0 production receiver
 
-The enhanced receiver is integrated into the production modem with one native engine, bounded buffers and no reference decoder or soft-bit search. The offline WAV test section has been removed from the production window; the developer tests described above remain offline regression tools. Run `python scripts/benchmark_modem.py --seconds 10` to measure decoder processing cost on each target host. This measures processing time against a 20 ms audio block budget, not total application CPU. Physical Raspberry Pi audio and PTT testing remains necessary. The built-in modem transmit and clear-channel checkboxes are adjacent in an expanded highlighted panel.
+The enhanced receiver is integrated into the production modem with one native engine, bounded buffers and no reference decoder or soft-bit search. The offline WAV test section has been removed from the production window; the developer tests described above remain offline regression tools. Run `python scripts/benchmark_modem.py --seconds 10` to measure decoder processing cost on each target host. This measures processing time against a 20 ms audio block budget, not total application CPU. Physical Raspberry Pi audio and PTT testing remains necessary. The PropView Modem transmit and clear-channel checkboxes are adjacent in an expanded highlighted panel.

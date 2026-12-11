@@ -111,7 +111,7 @@ def decode_wav(data, channel=0):
 
 
 class SoftwareModem:
-    name='Built-in modem (experimental)'
+    name='PropView Modem'
 
     @property
     def status_enabled(self):

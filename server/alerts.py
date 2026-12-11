@@ -154,6 +154,10 @@ class AlertManager:
             alerts.append({
                 "type": "my_station_opening",
                 "timestamp": now,
+                "threshold": {
+                    "stations": self.config.my_min_stations,
+                    "distance_km": self.config.my_min_distance_km,
+                },
                 "rf_stations": my_count,
                 "max_distance_km": round(my_max_dist, 1),
                 "score": round(my_score, 1),
@@ -194,6 +198,10 @@ class AlertManager:
             alerts.append({
                 "type": "regional_watch",
                 "timestamp": now,
+                "threshold": {
+                    "stations": self.config.regional_min_stations,
+                    "distance_km": self.config.regional_min_distance_km,
+                },
                 "rf_stations": rf_count,
                 "max_distance_km": round(max_dist, 1),
                 "score": round(score, 1),

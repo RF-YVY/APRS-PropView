@@ -1696,6 +1696,24 @@ try {{
         history = await db.get_propagation_history(hours=hours)
         return {"history": history, "count": len(history)}
 
+    @app.get("/api/propagation/replay")
+    async def get_propagation_replay(start: float = Query(..., ge=0), end: float = Query(..., ge=0)):
+        if not start < end <= min(start + 86400, time.time() + 60):
+            return JSONResponse({"message": "Choose a past time range of up to 24 hours."}, status_code=422)
+        limit = 15000
+        observations, history = await db.get_replay_data(start, end, limit)
+        if len(observations) > limit:
+            return JSONResponse({"message": "Too many RF observations. Choose a shorter time range."}, status_code=422)
+        tiles = _tile_source_config(config)
+        return {
+            "observations": observations,
+            "history": history,
+            "receiver": [config.station.latitude, config.station.longitude],
+            "callsign": config.station.full_callsign,
+            "tile_attribution": tiles["attribution"],
+            "tile_max_zoom": tiles["max_zoom"],
+        }
+
     @app.get("/api/stats")
     async def get_stats():
         return await db.get_stats()
@@ -2129,9 +2147,11 @@ try {{
 
     @app.get("/api/alerts/history")
     async def get_alert_history():
-        if not alert_manager:
-            return {"alerts": []}
-        return {"alerts": alert_manager.get_alert_history()}
+        alerts = await db.get_replay_alerts()
+        if alert_manager:
+            alerts.extend(alert_manager.get_alert_history())
+        unique = {(alert["timestamp"], alert["type"]): alert for alert in alerts}
+        return {"alerts": sorted(unique.values(), key=lambda alert: alert["timestamp"], reverse=True)[:100]}
 
     @app.get("/api/alerts/recommendations")
     async def get_alert_recommendations(

@@ -455,14 +455,20 @@
             }
 
             let html = '';
-            data.alerts.forEach(a => {
+            data.alerts.forEach((a, index) => {
                 const time = new Date(a.timestamp * 1000).toLocaleString();
                 html += `<div class="alert-item">`;
                 html += `<div class="alert-time">${time}</div>`;
                 html += `<div class="alert-msg">${_esc(a.message).replace(/\n/g, '<br>')}</div>`;
+                if (['my_station_opening', 'regional_watch'].includes(a.type) && Number.isFinite(a.timestamp)) {
+                    html += `<button type="button" class="btn btn-sm" data-opening-alert="${index}">View opening</button>`;
+                }
                 html += `</div>`;
             });
             container.innerHTML = html;
+            for (const button of container.querySelectorAll('[data-opening-alert]')) {
+                button.addEventListener('click', () => window.pvEvidence?.openAlert(data.alerts[button.dataset.openingAlert]));
+            }
 
         } catch (e) {
             console.error('Alert history error:', e);
