@@ -2,7 +2,7 @@
 
 Current version **1.15.0** covers the desktop dashboard, mobile companion, settings and PropView Modem.
 
-Release date: November 19, 2026.
+Released December 11, 2026.
 
 ## Getting started
 
@@ -220,7 +220,7 @@ The name, colors, density, panel visibility and ordering are saved in this brows
 
 About/Help shows version/build, attribution, diagnostics, update information and guide links. **What's new** appears once after an application update and identifies the version and changes. Supported Windows setup releases can download an installer and show download/launch/reconnection progress. Quit or stop transmit before manually replacing a running development installation. Development builds do not automatically install stable-channel updates.
 
-Stable v1.12.0 and the modem development application use separate executables, installation/data directories and configuration. The development default dashboard is **127.0.0.1:14502**. Its Windows data directory is **%LOCALAPPDATA%/APRSPropViewelopment**. The stable/default deployment port may differ; use the address configured for that installation. Do not copy live database files during writes; use supported exports or stop the application for a full data-directory backup. Configuration export/import does not substitute for backing up credentials and the database.
+The default dashboard port is **14501**. Use the address configured for your installation. Use supported exports or stop the application before copying the data directory for a full backup. Back up credentials and the database separately from configuration exports.
 
 Source, Windows installer/portable, Linux/Raspberry Pi service, Docker and macOS workflows are documented in README and the deployment guides. Run the development modem on supported audio/serial dependencies and verify device access for the account running it. A headless server does not gain browser GPS or radio audio merely because a dashboard is open remotely.
 
