@@ -30,6 +30,10 @@ def encode_audio(frame,rate=48000,gain=.2,delay_ms=300,tail_ms=50,channel=0):
     return bytes(stereo)
 
 
+class PacketTransmitError(ValueError):
+    """A single packet failed, but the transmitter can handle the next one."""
+
+
 class ModemTransmitter:
     MAX_KEY_SECONDS=10
 
@@ -126,7 +130,11 @@ class ModemTransmitter:
                 except Exception:pass
                 raise
             except Exception as exc:
-                self.failed+=1;self.enabled=False;self.last_error=str(exc);raise
+                self.failed+=1
+                self.last_error=str(exc)
+                if not isinstance(exc, PacketTransmitError):
+                    self.enabled=False
+                raise
             finally:self.task=None
 
     def abort(self):
@@ -148,7 +156,7 @@ class ModemTransmitter:
         if device['name']!=settings['device_name']:raise ValueError('Audio devices changed. Apply transmit settings again.')
         audio=encode_audio(frame,settings['rate'],settings['gain'],settings['delay_ms'],settings['tail_ms'],settings['channel'])
         if len(audio)/(4*(settings['channel']+1)*settings['rate'])>self.MAX_KEY_SECONDS-1:
-            raise ValueError('Encoded packet exceeds the transmit time limit.')
+            raise PacketTransmitError('Encoded packet exceeds the transmit time limit.')
         position=0;done=threading.Event();underflows=[];failure=[]
         def callback(outdata,frames,timing,status):
             nonlocal position
@@ -186,7 +194,7 @@ class ModemTransmitter:
                     raise ValueError('Transmission stopped or timed out.')
             if self.cancel.is_set():raise ValueError('Transmission stopped or timed out.')
             self.underflows+=len(underflows)
-            if underflows:raise ValueError('Output audio underrun; the transmitted packet may be incomplete.')
+            if underflows:raise PacketTransmitError('Output audio underrun; the transmitted packet may be incomplete.')
         finally:
             cleanup_errors=[]
             port=self.port

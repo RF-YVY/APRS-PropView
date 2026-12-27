@@ -132,9 +132,15 @@ class TransmitControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tx.sent,0);self.assertGreater(self.tx.underflows,0)
         self.assertTrue(FakeSerial.instances[0].closed)
 
+        self.assertTrue(self.tx.enabled)
+        FakeOutput.underflow=False
+        await self.tx.send(FRAME)
+        self.assertEqual(self.tx.sent,1)
+
     async def test_watchdog_unkeys_stalled_audio(self):
         await self.tx.configure(self.settings);FakeOutput.hang=True;self.tx.MAX_KEY_SECONDS=2
         with self.assertRaisesRegex(ValueError,'stopped|timed out'):await self.tx.send(FRAME)
+        self.assertFalse(self.tx.enabled)
         self.assertTrue(FakeOutput.instances[0].aborted)
         self.assertFalse(FakeSerial.instances[0].rts);self.assertFalse(FakeSerial.instances[0].dtr)
         self.assertFalse(self.tx.active)

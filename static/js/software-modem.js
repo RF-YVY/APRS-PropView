@@ -94,7 +94,7 @@
             $('modem-metrics').textContent=`Decoded: ${m.decoded_frames||0} | CRC failures across decoder lanes: ${m.crc_failures||0} | Clipped samples: ${m.clipped_samples||0} | Audio overflows: ${data.audio_overflows} | Dropped blocks: ${data.dropped_blocks} | DSP: ${(m.processing_ms||0).toFixed(2)} ms / 20 ms block | Channel: ${m.carrier_detected?'busy':'clear'}`;
             const tx=data.transmit||{};
             $('modem-tx-test').disabled=busy||txRequestPending||!running||!tx.enabled||tx.active;
-            $('modem-tx-state').textContent=(tx.settings?.wait_for_clear_channel===false?'Channel wait OFF | ':'Channel wait ON | ')+(tx.last_error||`${tx.active?'Transmitting':tx.enabled?'TX enabled':'TX disabled'} | Sent: ${tx.sent||0} | Failed: ${tx.failed||0} | Output underruns: ${tx.output_underflows||0}`)+(txNotice?' - '+txNotice:'');
+            $('modem-tx-state').textContent=(tx.settings?.wait_for_clear_channel===false?'Channel wait OFF | ':'Channel wait ON | ')+(tx.requested&&!tx.enabled?'TX unavailable | ':'')+(tx.last_error||`${tx.active?'Transmitting':tx.enabled?'TX enabled':'TX disabled'} | Sent: ${tx.sent||0} | Failed: ${tx.failed||0} | Output underruns: ${tx.output_underflows||0}`)+(txNotice?' - '+txNotice:'');
         }
         async function refresh() {
             const data=await api('devices'),saved=lastStatus?.settings||{};
@@ -132,13 +132,17 @@
             await window.pvOperator.ready;
             if(!window.pvOperator.authenticated)return window.pvOperator.openLogin();
             dialog.showModal();
-            await status();$('modem-tx-enabled').checked=!!lastStatus?.transmit?.enabled;try{await refresh();await refreshTransmit();}catch(error){$('modem-state').textContent=error.message;}
+            await status();$('modem-tx-enabled').checked=!!lastStatus?.transmit?.requested;try{await refresh();await refreshTransmit();}catch(error){$('modem-state').textContent=error.message;}
             clearInterval(poll);poll=setInterval(status,1000);
         };
         $('modem-refresh').onclick=()=>refresh().catch(error=>$('modem-state').textContent=error.message);
         async function control(action) {
             busy=true;if(lastStatus)render(lastStatus);
-            try{render(await api(action,action==='start'?{device:Number($('modem-device').value),channel:Number($('modem-channel').value)}:{}));}
+            try{
+                const data=await api(action,action==='start'?{device:Number($('modem-device').value),channel:Number($('modem-channel').value)}:{});
+                render(data);
+                if(action==='stop')$('modem-tx-enabled').checked=false;
+            }
             catch(error){$('modem-state').textContent=error.message;}
             finally{busy=false;if(lastStatus){const message=$('modem-state').textContent;render(lastStatus);$('modem-state').textContent=message;}}
         }

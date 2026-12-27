@@ -1761,6 +1761,10 @@
         if (!wsConnected) {
             state = 'reconnecting';
             label = 'Retrying';
+        } else if (!Array.isArray(status?.rf_interfaces)) {
+            // Public dashboards receive aggregate RF status without port details.
+            state = status?.rf_connected ? 'online' : 'offline';
+            label = status?.rf_connected ? 'Connected' : 'Disconnected';
         } else if (!ports.length) {
             state = 'offline';
             label = 'No ports';
@@ -1829,6 +1833,9 @@
 
     function formatRfInterfaceSummary(status) {
         const ports = Array.isArray(status?.rf_interfaces) ? status.rf_interfaces : [];
+        if (!Array.isArray(status?.rf_interfaces)) {
+            return status?.rf_connected ? 'RF TNC: connected' : 'RF TNC: no connection reported';
+        }
         if (!ports.length) return 'RF TNC: no ports configured';
         return ports.map((port) => {
             const state = port.connection_state || (port.connected ? 'connected' : 'disconnected');

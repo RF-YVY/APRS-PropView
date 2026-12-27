@@ -46,8 +46,10 @@ def register_modem_routes(app, modem):
     @app.post('/api/modem/transmit-settings')
     async def transmit_settings(request:Request):
         try:
-            await modem.transmitter.configure(await request.json())
-            modem.persist_transmit()
+            body=await request.json()
+            async with modem.lock:
+                await modem.transmitter.configure(body)
+                modem.persist_transmit(body['enabled'])
             return modem.status()
         except Exception:
             logger.exception('Applying modem transmit settings failed')
@@ -55,8 +57,9 @@ def register_modem_routes(app, modem):
 
     @app.post('/api/modem/stop-transmit')
     async def stop_transmit():
-        await modem.transmitter.stop()
-        modem.persist_transmit()
+        async with modem.lock:
+            await modem.transmitter.stop()
+            modem.persist_transmit(False)
         return modem.status()
 
     @app.post('/api/modem/channel-wait')

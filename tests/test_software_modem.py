@@ -125,7 +125,7 @@ class ReleaseIdentityTests(unittest.TestCase):
     def test_release_version_and_installer_identity(self):
         from pathlib import Path
         from main import APP_VERSION
-        self.assertEqual(APP_VERSION, '1.15.0')
+        self.assertEqual(APP_VERSION, '1.15.1')
         root=Path(__file__).resolve().parents[1]
         script=(root/'deploy/APRSPropView.iss').read_text(encoding='utf-8')
         self.assertIn('8F56D489-53F5-4E9E-89B0-BA55762CDE37',script)
@@ -314,15 +314,16 @@ class ModemAutostartTests(unittest.IsolatedAsyncioTestCase):
             path.with_name('modem-transmit.json').write_text(json.dumps({'enabled':True,'settings':{'device':2,'device_name':'Radio out','host_api':'Test','channel':0,'ptt':'vox','wait_for_clear_channel':False}}))
             handler=MagicMock();handler.rf_interfaces=[]
             modem=SoftwareModem(handler,path)
-            async def start(settings):
-                self.assertEqual(settings['device'],7)
-                modem.connected=True;modem.stream=MagicMock(active=True)
-            modem.start=AsyncMock(side_effect=start)
-            with patch.object(modem,'devices',return_value=[{'id':7,'name':'Radio in','host_api':'Test'}]),patch.object(modem.transmitter,'outputs',return_value=[{'id':8,'name':'Radio out','host_api':'Test','channels':2}]),patch('sounddevice.check_output_settings'),patch('sounddevice.RawOutputStream') as output,patch('serial.Serial') as serial:
+            with patch('sounddevice.RawInputStream'),patch('sounddevice.check_input_settings'),patch.object(modem,'devices',return_value=[{'id':7,'name':'Radio in','host_api':'Test','channels':1}]),patch.object(modem.transmitter,'outputs',return_value=[{'id':8,'name':'Radio out','host_api':'Test','channels':2}]),patch('sounddevice.check_output_settings'),patch('sounddevice.RawOutputStream') as output,patch('serial.Serial') as serial:
                 await modem.restore_startup()
                 self.assertTrue(modem.transmitter.enabled)
                 self.assertEqual(modem.transmitter.settings['device'],8)
                 self.assertFalse(modem.transmitter.settings['wait_for_clear_channel'])
+                modem.transmitter.enabled=False
+                modem.persist_transmit()  # Saving channel wait while TX is unavailable.
+                self.assertTrue(json.loads(path.with_name('modem-transmit.json').read_text())['enabled'])
+                await modem.start({'device':7,'channel':0})
+                self.assertTrue(modem.can_transmit)
                 output.assert_not_called();serial.assert_not_called()
                 await modem.close()
                 self.assertTrue(json.loads(path.read_text())['auto_start'])

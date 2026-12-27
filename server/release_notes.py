@@ -8,6 +8,12 @@ from server.config_io import atomic_write
 logger = logging.getLogger('propview.release')
 
 RELEASES = {
+    '1.15.1': [
+        'The built-in modem remembers the saved RF transmit setting when reception restarts or channel-wait settings change.',
+        'An audio underrun or oversized packet no longer disables subsequent transmissions. The transmit watchdog still stops stalled audio.',
+        'The public dashboard now shows the RF connection state when individual port details are hidden.',
+        'RF Ports settings and Help now remind operators to save and restart PropView after changing external serial or TCP ports.',
+    ],
     '1.15.0': [
         'Replay a band opening or custom time range with a synchronized RF map and propagation graph.',
         'Export a short video with neon RF paths, your station callsign, and the replay timestamp.',

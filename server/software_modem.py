@@ -138,13 +138,18 @@ class SoftwareModem:
         try:self.settings=json.loads(self.path.read_text(encoding='utf-8'))
         except (OSError,ValueError):self.settings={}
         if not isinstance(self.settings,dict):self.settings={}
+        self.tx_requested=False
         try:
             saved_tx=json.loads(self.path.with_name('modem-transmit.json').read_text(encoding='utf-8'))
-            if isinstance(saved_tx.get('settings'),dict):self.transmitter.settings=saved_tx['settings']
+            if isinstance(saved_tx.get('settings'),dict):
+                self.transmitter.settings=saved_tx['settings']
+                self.tx_requested=saved_tx.get('enabled') is True
         except (OSError,ValueError,AttributeError):pass
 
-    def persist_transmit(self):
-        atomic_write(self.path.with_name('modem-transmit.json'),json.dumps({'enabled':self.transmitter.enabled,'settings':self.transmitter.settings}))
+    def persist_transmit(self, enabled=None):
+        if enabled is not None:
+            self.tx_requested=enabled
+        atomic_write(self.path.with_name('modem-transmit.json'),json.dumps({'enabled':self.tx_requested,'settings':self.transmitter.settings}))
 
     async def restore_startup(self):
         if not self.settings.get('auto_start'):return
@@ -154,25 +159,28 @@ class SoftwareModem:
             device=next((d for d in devices if d['name']==saved.get('device_name') and d['host_api']==saved.get('host_api')),None)
             if not device:raise ValueError('Saved modem input is unavailable. Refresh devices and select the radio interface.')
             await self.start({'device':device['id'],'channel':saved.get('channel',0)})
-            path=self.path.with_name('modem-transmit.json')
-            if path.exists():
-                tx=json.loads(path.read_text(encoding='utf-8'))
-                settings=tx.get('settings',{})
-                self.transmitter.settings=dict(settings)
-                if tx.get('enabled') is True:
-                    outputs=await asyncio.to_thread(self.transmitter.outputs)
-                    output=next((d for d in outputs if d['name']==settings.get('device_name') and d['host_api']==settings.get('host_api')),None)
-                    if not output:raise ValueError('Saved modem output is unavailable. Apply transmit settings again.')
-                    await self.transmitter.configure({**settings,'device':output['id'],'enabled':True})
         except Exception as exc:
             self.transmitter.enabled=False
             self.last_error='Modem automatic startup: '+str(exc)
+
+    async def restore_transmit(self):
+        if not self.tx_requested:
+            return
+        settings=self.transmitter.settings
+        try:
+            outputs=await asyncio.to_thread(self.transmitter.outputs)
+            output=next((d for d in outputs if d['name']==settings.get('device_name') and d['host_api']==settings.get('host_api')),None)
+            if not output:
+                raise ValueError('Saved modem output is unavailable.')
+            await self.transmitter.configure({**settings,'device':output['id'],'enabled':True})
+        except Exception as exc:
+            self.transmitter.last_error=str(exc)
 
     def status(self):
         if self.connected and self.stream and not self.stream.active:
             self.connected=False;self.last_error='Audio input stopped. Reconnect the interface, refresh devices and start again.'
         return {'connected':self.connected,'running':bool(self.stream and self.stream.active),
-                'receive_only':not self.transmitter.enabled,'transmit':self.transmitter.status(),'last_error':self.last_error,'metrics':dict(self.metrics),
+                'receive_only':not self.transmitter.enabled,'transmit':{**self.transmitter.status(),'requested':self.tx_requested},'last_error':self.last_error,'metrics':dict(self.metrics),
                 'dropped_blocks':self.dropped_blocks,'audio_overflows':self.overflows,
                 'frames_dropped':self.frames_dropped,'settings':self.settings,
                 'engine':'PropView enhanced Bell 202 / 1200 baud / 132 decision and timing lanes'}
@@ -243,6 +251,7 @@ class SoftwareModem:
                 await asyncio.to_thread(self.stream.start)
                 self.connected=True
                 atomic_write(self.path,json.dumps(self.settings))
+                await self.restore_transmit()
                 return self.status()
             except Exception:
                 if not self.worker:decoder.close()
@@ -267,10 +276,11 @@ class SoftwareModem:
             self.consumer=None
 
     async def stop(self):
-        self.settings['auto_start']=False
-        atomic_write(self.path,json.dumps(self.settings))
-        async with self.lock:await self._stop()
-        self.persist_transmit()
+        async with self.lock:
+            self.settings['auto_start']=False
+            atomic_write(self.path,json.dumps(self.settings))
+            await self._stop()
+            self.persist_transmit(False)
         return self.status()
 
     async def connect(self):

@@ -1,8 +1,8 @@
 # APRS PropView User Guide
 
-Current version **1.15.0** covers the desktop dashboard, mobile companion, settings and PropView Modem.
+Current version **1.15.1** covers the desktop dashboard, mobile companion, settings and PropView Modem.
 
-Released December 11, 2026.
+Released December 26, 2026.
 
 ## Getting started
 
@@ -50,6 +50,8 @@ Click a station for position, distance, bearing, path, source, last-heard and av
 Default OpenStreetMap tiles work without a map API key on desktop and mobile. Optional custom/local tile sources have their own URL and attribution requirements; some providers require keys. A tile template needs the appropriate zoom/x/y placeholders. Cache the visible map area while online when planning offline use. Cached tiles and APRS reception do not provide offline weather, radar, internet APRS or other external feeds.
 
 ## External RF interfaces, digipeater and IGate
+
+**Save your settings and restart APRS PropView** whenever you add, edit, enable, disable, or remove an external serial or TCP port. PropView opens enabled ports at startup. When switching to SoundModem, start its KISS TCP server, restart PropView, then open **Connection Diagnostics** and check that the SoundModem port shows **Connected**.
 
 RF Ports supports multiple named serial and TCP interfaces. Serial KISS, TCP KISS and TCP AGWPE server ports are transmit-capable when enabled and connected; TNC2 monitor reception is receive-only. Select the TCP protocol that matches your server. Serial options include flow control and supported initialization profiles/commands. Select the correct COM device, speed or TCP endpoint and any receive-only restrictions. Names appear in packet/station information. TCP interfaces expose connection, error and retry information and reconnect automatically. A green browser connection only confirms the dashboard link, not a radio link.
 
