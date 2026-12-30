@@ -4,6 +4,8 @@
 
 Track RF and APRS-IS stations on a live map, explore propagation evidence, and operate a digipeater or IGate from one browser dashboard. Available for Windows, Linux, Raspberry Pi, macOS, and Docker, with desktop, mobile, and club-display views.
 
+***Recently I have noticed the built in modem is not receiving as many packets as 3rd party TNC software modem, such as SoundModem, does, but it does catch some packets that SoundModem misses.  For now I recommend using both, such as I am currently using SoundModem to RX & TX packets and the built-in modem for RX only.  I will continue to work on improving the built-in modem in the future.***
+
 [**Download latest release**](https://github.com/RF-YVY/APRS-PropView/releases/latest) · [**User guide**](docs/USER_GUIDE.md) · [**Installation**](#installation) · [**Changelog**](CHANGELOG.md)
 
 [![security: bandit](https://img.shields.io/badge/security-bandit-yellow.svg)](https://github.com/PyCQA/bandit)
